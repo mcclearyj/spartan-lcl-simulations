@@ -224,12 +224,11 @@ __marimo__/
 
 # Local copies of upstream code / data that should not be tracked
 /lightcurvelynx/
-/obstable/
+/opsim_files/
 
 # Notebooks: only track the explicitly whitelisted ones below
 *.ipynb
 !/jem-notebooks/jem-rubin_dp2.ipynb
-!/jem-notebooks/jem-rubin_dr1_snia.ipynb
 !/jem-notebooks/jem-rubin_dr1_snia_with_covmat.ipynb
 
 # Other local files not to track

@@ -1,0 +1,2 @@
+lightcurvelynx @ git+https://github.com/mcclearyj/lightcurvelynx.git@<commit-sha>
+sncosmo
