@@ -54,7 +54,7 @@ def prepare_data(lightcurve, redshift, model, min_points=5, min_snr=5.0):
 
     Uses the *noisy* fluxes, drops saturated or invalid points, and drops bands that are
     not fully covered by the model at this redshift or whose rest-frame effective wavelength
-    is outside REST_WAVE_RANGE (Mitra et al. 2025 cut 9).
+    is outside REST_WAVE_RANGE (Mitra et al. 2026 cut 9).
 
     Parameters
     ----------
@@ -144,13 +144,14 @@ def fit_one(args):
             },
             phase_range=(-15.0, 45.0),  # Only use data within SALT's well-trained phase range.
             warn=False,
+            modelcov=False,
         )
     except (RuntimeError, ValueError) as e:
         return None
 
     # Record the light curve coverage relative to the *fitted* t0, for the quality cuts.
     fit_phase = (data["time"] - fitted_model["t0"]) / (1.0 + redshift)
-    # This is a S/N by the way.
+    # This is an S/N by the way.
     snr = data["flux"] / data["fluxerr"]
     detected = snr > 3.0
 
@@ -242,7 +243,7 @@ def apply_quality_cuts(fit_results):
     One boolean column is added per individual cut (the keys of MITRA_CUTS and DP2_CUTS), plus
     two columns combining them:
 
-    passes_mitra_cuts: the Mitra et al. (2025) selection, the AND of the MITRA_CUTS columns.
+    passes_mitra_cuts: the Mitra et al. (2026) selection, the AND of the MITRA_CUTS columns.
     Requires a converged fit with at least three bands with maximum S/N > 4 (cut 1), |x1| < 3
     (cut 2), |c| < 0.3 (cut 3), sigma_x1 < 1 (cut 4), sigma_t0 < 2 days (cut 5), and
     0.01 < z < 1.4 (cut 8, applied to the true redshift). Cut 9 is applied when choosing the
@@ -255,6 +256,7 @@ def apply_quality_cuts(fit_results):
     """
     fit_results["reduced_chisq"] = fit_results["chisq"] / fit_results["ndof"]
 
+    # Mitra et al. (2026) selections
     fit_results["passes_converged"] = fit_results["success"] & (fit_results["ndof"] > 0)
     fit_results["passes_n_bands_snr4"] = fit_results["n_bands_snr4"] >= 3
     fit_results["passes_x1"] = fit_results["fit_x1"].abs() < 3.0
@@ -265,6 +267,7 @@ def apply_quality_cuts(fit_results):
         fit_results["redshift"] < 1.4
     )
 
+    # "Observation quality" selections from the DP2 notebook
     fit_results["passes_n_near_peak"] = fit_results["n_near_peak"] >= 5
     fit_results["passes_n_pre_peak"] = fit_results["n_pre_peak"] >= 1
     fit_results["passes_n_post_peak"] = fit_results["n_post_peak"] >= 1
