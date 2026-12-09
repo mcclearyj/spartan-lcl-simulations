@@ -1,4 +1,4 @@
-lightcurvelynx @ git+https://github.com/mcclearyj/lightcurvelynx.git@94bf75437ac07aeff34145d2db0ce5f59fa136ac 
+lightcurvelynx>=0.8.2
 sncosmo
 matplotlib
 pandas
