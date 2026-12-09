@@ -1,0 +1,63 @@
+# A Rubin DR1-like SN Ia sample (first year of WFD) in a flat LambdaCDM cosmology.
+#
+# Run with:  spartan-lcl-sims run --config configs/dr1_lcdm.yaml
+#
+# Paths may use environment variables (e.g. $SCRATCH) and ~. Relative paths are taken
+# relative to the directory you run the command from.
+
+output:
+  dir: sims/dr1_lcdm
+  # Also save the simulated light curves (the truth catalog). The fits and the
+  # blind selected catalog are always saved.
+  save_lightcurves: false
+
+opsim:
+  file: opsim_files/baseline_v5.3.7_10yrs.db
+  survey_days: 365.25  # Length of the survey window (the first year).
+  # The visits to keep, as an SQL WHERE condition on the OpSim observations table.
+  # lowdust is the extragalactic WFD region; DD and ToO visits are excluded.
+  wfd_where: >-
+    target_name LIKE '%lowdust%'
+    AND scheduler_note NOT LIKE 'DD%'
+    AND scheduler_note NOT LIKE 'ToO%'
+
+# The cosmology used for the rates, the redshift distribution, and the distance moduli.
+# class is any astropy.cosmology class; params are its constructor arguments.
+# w(a) = w0 + wa * (1 - a); w0 = -1 and wa = 0 is flat LambdaCDM.
+cosmology:
+  class: FlatLambdaCDM
+  params:
+    H0: 73.0
+    Om0: 0.3
+
+population:
+  z_min: 0.01
+  z_max: 1.0
+  # Tripp standardization parameters (also used to propagate the fit covariance to mu).
+  alpha: 0.17
+  beta: 3.12
+  M0: -19.3
+  # Gaussian scatter in the absolute magnitude used for x0. 0.1 is a reasonable
+  # value; 0.3-0.5 would be "inflated" scatter.
+  M_abs_scatter: 0.5
+  # The Gaussian populations x1 and c are sampled from.
+  x1: {mean: 0.0, sigma: 1.0}
+  c: {mean: 0.0, sigma: 0.1}
+
+simulation:
+  salt_model: salt3-nir  # The sncosmo SN Ia model, used both to simulate and to fit.
+  n_sim: 50000  # The number of objects to simulate (a subsample of the full population).
+  seed: 42
+  # The rest-frame window of the light curves (days).
+  rest_window: [-20.0, 50.0]
+  # Linear decay of the flux to zero over this many days past the model's phase range.
+  time_extrapolation_days: 50.0
+  # HEALPix depth of the footprint MOC used for the area and for sampling positions.
+  moc_depth: 10
+  # The number of redshift bins used to compute the expected number of SNe Ia.
+  rate_z_bins: 99
+
+fitting:
+  # The number of processes fitting light curves in parallel. "auto" uses every CPU
+  # this process is allowed to use (on Slurm, the job's allocation).
+  n_workers: 1

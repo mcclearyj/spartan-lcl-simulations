@@ -1,7 +1,9 @@
 """SALT light curve fitting helpers for LightCurveLynx simulations.
 
-These live in a module (rather than in the notebook) so they can be run in parallel
+These live in a module (rather than in a notebook) so they can be run in parallel
 with a process pool, both in a notebook and in batch jobs on a cluster.
+
+Formerly jem-notebooks/salt_fitting_with_covmat.py.
 """
 
 import numpy as np
