@@ -1,5 +1,7 @@
 lightcurvelynx>=0.8.2
 sncosmo
+iminuit
+jinja2
 matplotlib
 pandas
 ipykernel
