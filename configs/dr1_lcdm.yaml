@@ -46,7 +46,14 @@ population:
 
 simulation:
   salt_model: salt3-nir  # The sncosmo SN Ia model, used both to simulate and to fit.
-  n_sim: 50000  # The number of objects to simulate (a subsample of the full population).
+  # The number of objects to simulate: an integer (a subsample of the population), or
+  # "full" for the expected number of SNe Ia in the footprint and t0 window.
+  n_sim: 50000
+  # The run is split into chunks of this many objects. Each chunk is simulated and fit by
+  # one worker process, and written to its own files, so an interrupted run can be resumed.
+  chunk_size: 5000
+  # Chunk i's random numbers come from (seed, i), so a chunk's objects do not depend on
+  # the number of chunks or on which process runs it.
   seed: 42
   # The rest-frame window of the light curves (days).
   rest_window: [-20.0, 50.0]
@@ -57,7 +64,11 @@ simulation:
   # The number of redshift bins used to compute the expected number of SNe Ia.
   rate_z_bins: 99
 
-fitting:
-  # The number of processes fitting light curves in parallel. "auto" uses every CPU
-  # this process is allowed to use (on Slurm, the job's allocation).
-  n_workers: 1
+run:
+  # The number of worker processes running chunks in parallel. "auto" uses one per
+  # physical CPU core this process may run on (on Slurm, the job's allocation).
+  n_workers: auto
+  # How worker processes start. "auto" is fork on Linux, so the workers share the
+  # survey and model the driver loaded, and spawn elsewhere, where each worker loads
+  # them itself. Set spawn if fork ever misbehaves.
+  start_method: auto

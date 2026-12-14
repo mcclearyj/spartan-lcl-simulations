@@ -1,270 +1,395 @@
-"""Run the whole pipeline: load the survey, simulate, fit, and write the catalogs."""
+"""Run a simulation: load the survey and build the model once, then simulate and fit the
+run's chunks in a pool of worker processes, and combine them when they are all done.
 
-import datetime
+The process that calls run() is the *driver*. It loads the survey and builds the model, then
+starts the workers. On Linux the workers are started by fork, so each starts as a copy of
+the driver, with the survey and model already in memory. Elsewhere (macOS) they are started
+fresh, and each loads the survey and builds the model once when it starts. Each worker then
+runs whole chunks, one after another: simulate the chunk's objects, fit them, and write the
+chunk's files.
+"""
+
 import logging
+import multiprocessing
 import os
-import platform
-import resource
-import subprocess
 import sys
 import time
-from contextlib import contextmanager
-from importlib.metadata import PackageNotFoundError, version
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
-import yaml
-
+from spartan_lcl_sims import chunks as chunk_files
+from spartan_lcl_sims.chunks import ChunkPlan, parse_chunk_spec
+from spartan_lcl_sims.combine import PLAN_FILE, combine
 from spartan_lcl_sims.config import build_cosmology
-from spartan_lcl_sims.fit import (
-    build_fit_catalog,
-    build_selected_catalog,
-    fit_lightcurves,
-    resolve_n_workers,
-)
-from spartan_lcl_sims.model import build_source, compute_population
+from spartan_lcl_sims.fit import build_fit_catalog, build_selected_catalog, fit_lightcurves
+from spartan_lcl_sims.model import Population, build_source, compute_population
 from spartan_lcl_sims.simulate import simulate
-from spartan_lcl_sims.survey import load_survey
+from spartan_lcl_sims.survey import Survey, load_survey
+from spartan_lcl_sims.utils import (
+    peak_memory_mb,
+    provenance,
+    read_yaml,
+    utc_now,
+    write_atomically,
+    write_parquet,
+    write_yaml,
+)
 
 logger = logging.getLogger(__name__)
 
-# The output files, relative to the run's output directory.
-RUN_INFO_FILE = "run_info.yaml"
-LIGHTCURVES_FILE = "lightcurves.parquet"
-FITS_FILE = "fits.parquet"
-SELECTED_FILE = "selected_fits.parquet"
-SIM_CONFIG_NPZ = "sim_config.npz"  # The settings in the format the notebook used to write.
-
-PROVENANCE_PACKAGES = [
-    "spartan-lcl-sims",
-    "lightcurvelynx",
-    "sncosmo",
-    "iminuit",
-    "numpy",
-    "scipy",
-    "astropy",
-    "pandas",
-]
+# The config sections that determine the simulated objects. Rerunning into an output
+# directory whose plan has different values for these is refused.
+SCIENCE_SECTIONS = ["opsim", "cosmology", "population", "simulation"]
 
 
-def peak_memory_mb(who=resource.RUSAGE_SELF):
-    """The peak resident memory of this process (or of its largest finished child), in MB."""
-    max_rss = resource.getrusage(who).ru_maxrss
-    # ru_maxrss is in bytes on macOS and in kilobytes on Linux.
-    return max_rss / 1e6 if sys.platform == "darwin" else max_rss / 1e3
+@dataclass
+class RunContext:
+    """Everything a chunk needs, built once per process."""
+
+    config: dict
+    survey: Survey
+    population: Population
+    source: object  # The SncosmoWrapperModel.
+    plan: ChunkPlan
 
 
-class StageTimer:
-    """Record the wall time of each stage of the run."""
-
-    def __init__(self):
-        self.seconds = {}
-
-    @contextmanager
-    def __call__(self, name):
-        logger.info("Starting: %s", name)
-        start = time.perf_counter()
-        yield
-        self.seconds[name] = round(time.perf_counter() - start, 2)
-        logger.info(
-            "Finished: %s in %.1f s (peak memory %.0f MB)", name, self.seconds[name], peak_memory_mb()
-        )
+def resolve_n_sim(n_sim, population):
+    """The config's n_sim: an integer, or "full" for the expected number of SNe Ia."""
+    if n_sim == "full":
+        return int(round(population.n_total))
+    return int(n_sim)
 
 
-def provenance():
-    """The versions of the packages and of the code used for this run."""
-    versions = {"python": platform.python_version()}
-    for name in PROVENANCE_PACKAGES:
-        try:
-            versions[name] = version(name)
-        except PackageNotFoundError:
-            versions[name] = None
-
-    try:
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        versions["spartan-lcl-sims git commit"] = commit + ("-dirty" if dirty else "")
-    except (OSError, subprocess.CalledProcessError):
-        versions["spartan-lcl-sims git commit"] = None
-    return versions
+def prepare(config):
+    """Load the survey and build the model and the chunk plan."""
+    cosmology = build_cosmology(config["cosmology"])
+    survey = load_survey(config["opsim"])
+    population = compute_population(survey, cosmology, config["population"], config["simulation"])
+    source = build_source(survey, cosmology, population, config["population"], config["simulation"])
+    simulation = config["simulation"]
+    plan = ChunkPlan(
+        n_sim=resolve_n_sim(simulation["n_sim"], population),
+        chunk_size=int(simulation["chunk_size"]),
+        seed=int(simulation["seed"]),
+    )
+    return RunContext(config, survey, population, source, plan)
 
 
-def write_atomically(path, write):
-    """Call write(tmp_path), then rename tmp_path to path, so a file at path is always
-    complete (a job killed part way through leaves only the temporary file)."""
-    path = Path(path)
-    tmp_path = path.with_name(f".{path.name}.tmp")
-    write(tmp_path)
-    os.replace(tmp_path, path)
-
-
-def legacy_sim_config(config, cosmology):
-    """The settings in the format the notebook saved as sim_config_*.npz."""
-    population, simulation = config["population"], config["simulation"]
+def plan_record(context):
+    """What plan.yaml holds: the config and the numbers derived from it."""
+    population, plan = context.population, context.plan
     return {
-        "cosmology": type(cosmology).__name__,
-        "H0": cosmology.H0.value,
-        "Omega_m": cosmology.Om0,
-        "w0": getattr(cosmology, "w0", -1.0),
-        "wa": getattr(cosmology, "wa", 0.0),
-        "z_min": population["z_min"],
-        "z_max": population["z_max"],
-        "N_SIM": simulation["n_sim"],
-        "alpha": population["alpha"],
-        "beta": population["beta"],
-        "M0": population["M0"],
-        "M_abs_scatter": population["M_abs_scatter"],
-        "x1_mean": population["x1"]["mean"],
-        "x1_sigma": population["x1"]["sigma"],
-        "c_mean": population["c"]["mean"],
-        "c_sigma": population["c"]["sigma"],
-        "seed": simulation["seed"],
-        "salt_model": simulation["salt_model"],
+        "config": context.config,
+        "derived": {
+            "n_visits": len(context.survey.obs_table),
+            "t_start": float(context.survey.t_start),
+            "t_end": float(context.survey.t_end),
+            "area_deg2": float(population.area_deg2),
+            "t0_low": float(population.t0_low),
+            "t0_high": float(population.t0_high),
+            "n_total_expected": float(population.n_total),
+            "n_sim": plan.n_sim,
+            "scale_factor": float(population.n_total / plan.n_sim),
+            "chunk_size": plan.chunk_size,
+            "n_chunks": plan.n_chunks,
+        },
+        "created_utc": utc_now(),
     }
 
 
-def run(config):
-    """Run the pipeline for one config and write its outputs.
+def write_or_check_plan(output_dir, context):
+    """Write the plan of a new run, or check that a rerun matches the existing plan."""
+    path = Path(output_dir) / PLAN_FILE
+    record = plan_record(context)
+    if not path.exists():
+        write_yaml(path, record)
+        return
+
+    existing = read_yaml(path)
+    changed = [
+        name
+        for name in SCIENCE_SECTIONS
+        if existing["config"].get(name) != context.config.get(name)
+    ]
+    if existing["derived"]["n_sim"] != context.plan.n_sim:
+        changed.append("n_sim")
+    if changed:
+        raise ValueError(
+            f"{output_dir} holds a run with a different config ({', '.join(changed)} differ). "
+            "Use a new output directory, or delete this one to start over."
+        )
+
+
+def available_cores():
+    """The number of physical CPU cores this process may run on.
+
+    Slurm and Linux count each hardware thread as a CPU, and Perlmutter's CPU nodes have two
+    per core. Running more than one fitting process per core gains little, so count cores.
+    """
+    if not hasattr(os, "sched_getaffinity"):  # macOS: no hyperthreading on Apple silicon.
+        return os.cpu_count() or 1
+    cpus = os.sched_getaffinity(0)
+    cores = set()
+    for cpu in cpus:
+        topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+        try:
+            package = (topology / "physical_package_id").read_text().strip()
+            core = (topology / "core_id").read_text().strip()
+        except OSError:
+            return len(cpus)
+        cores.add((package, core))
+    return len(cores)
+
+
+def resolve_n_workers(n_workers):
+    """Turn the config's n_workers (an integer or "auto") into a number of processes."""
+    if n_workers == "auto":
+        return available_cores()
+    n_workers = int(n_workers)
+    if n_workers < 1:
+        raise ValueError(f"n_workers must be at least 1 or 'auto'; got {n_workers}.")
+    return n_workers
+
+
+def run_chunk(context, chunk, output_dir, progress_bar=False):
+    """Simulate and fit one chunk, and write its files. The summary file is written last.
+
+    Returns
+    -------
+    summary : dict
+        The chunk's summary, as written to its summary file.
+    """
+    config, plan = context.config, context.plan
+    population_config, simulation_config = config["population"], config["simulation"]
+    id_start, id_stop = plan.id_range(chunk)
+    seconds = {}
+
+    start = time.perf_counter()
+    lightcurves = simulate(
+        context.source,
+        id_stop - id_start,
+        context.survey,
+        simulation_config,
+        rng=plan.rng(chunk),
+        id_start=id_start,
+        progress_bar=progress_bar,
+    )
+    seconds["simulate"] = time.perf_counter() - start
+
+    start = time.perf_counter()
+    if config["output"]["save_lightcurves"]:
+        write_atomically(chunk_files.lightcurves_path(output_dir, chunk), lightcurves.to_parquet)
+    params_col = lightcurves["params"].copy()
+    lightcurves = lightcurves.drop(columns=["params"])
+    seconds["write light curves"] = time.perf_counter() - start
+
+    start = time.perf_counter()
+    fit_rows = fit_lightcurves(
+        lightcurves,
+        params_col,
+        context.survey.passband_group,
+        simulation_config["salt_model"],
+        population_config["alpha"],
+        population_config["beta"],
+    )
+    fit_results = build_fit_catalog(
+        fit_rows,
+        lightcurves,
+        population_config["alpha"],
+        population_config["beta"],
+        population_config["M0"],
+    )
+    seconds["fit"] = time.perf_counter() - start
+
+    write_parquet(chunk_files.fits_path(output_dir, chunk), fit_results)
+    n_fit = len(fit_results)
+    summary = {
+        "chunk": chunk,
+        "id_start": id_start,
+        "id_stop": id_stop,
+        "n_sim": id_stop - id_start,
+        "n_observed": int((lightcurves["nobs"] > 0).sum()),
+        "n_fit": n_fit,
+        "n_selected": len(build_selected_catalog(fit_results)),
+        "seconds": {name: round(value, 2) for name, value in seconds.items()},
+        "fit_seconds_per_fit": round(seconds["fit"] / n_fit, 4) if n_fit else None,
+        "peak_memory_mb": round(peak_memory_mb(), 1),
+        "pid": os.getpid(),
+        "finished_utc": utc_now(),
+    }
+    write_yaml(chunk_files.summary_path(output_dir, chunk), summary)
+    return summary
+
+
+# The state of a worker process, set before the pool starts (fork) or by _init_worker (spawn).
+_WORKER_CONTEXT = None
+_WORKER_OUTPUT_DIR = None
+
+
+def _init_worker(config, output_dir):
+    """Set up a freshly started (spawned) worker: build its own copy of the run context."""
+    global _WORKER_CONTEXT, _WORKER_OUTPUT_DIR
+    configure_logging()
+    logging.getLogger("lightcurvelynx").setLevel(logging.WARNING)
+    _WORKER_CONTEXT = prepare(config)
+    _WORKER_OUTPUT_DIR = output_dir
+
+
+def _run_chunk_in_worker(chunk):
+    return run_chunk(_WORKER_CONTEXT, chunk, _WORKER_OUTPUT_DIR)
+
+
+def configure_logging():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(processName)s %(name)s: %(message)s",
+    )
+
+
+def default_start_method():
+    """fork on Linux, so the workers share the driver's survey and model; spawn elsewhere
+    (fork is unsafe on macOS)."""
+    return "fork" if sys.platform.startswith("linux") else "spawn"
+
+
+def _run_chunks_in_pool(context, todo, output_dir, n_workers, start_method):
+    """Run chunks in a pool of worker processes. Returns {chunk: error message} of failures."""
+    global _WORKER_CONTEXT, _WORKER_OUTPUT_DIR
+    if start_method == "fork":
+        # The workers start as copies of this process, with the survey and model in memory.
+        _WORKER_CONTEXT, _WORKER_OUTPUT_DIR = context, output_dir
+        pool_args = {"mp_context": multiprocessing.get_context("fork")}
+    else:
+        # The workers start fresh, so each builds the context once.
+        pool_args = {
+            "mp_context": multiprocessing.get_context("spawn"),
+            "initializer": _init_worker,
+            "initargs": (context.config, output_dir),
+        }
+
+    failures = {}
+    with ProcessPoolExecutor(max_workers=n_workers, **pool_args) as executor:
+        futures = {executor.submit(_run_chunk_in_worker, chunk): chunk for chunk in todo}
+        for n_done, future in enumerate(as_completed(futures), start=1):
+            chunk = futures[future]
+            try:
+                summary = future.result()
+            except Exception as error:  # Record the failure and keep running the others.
+                failures[chunk] = "".join(traceback.format_exception(error))
+                logger.error("Chunk %d failed:\n%s", chunk, failures[chunk])
+                continue
+            log_chunk(summary, n_done, len(todo))
+    return failures
+
+
+def log_chunk(summary, n_done, n_todo):
+    logger.info(
+        "Chunk %d done (%d/%d): %d objects, %d fit, %d selected; simulate %.0f s, fit %.0f s.",
+        summary["chunk"],
+        n_done,
+        n_todo,
+        summary["n_sim"],
+        summary["n_fit"],
+        summary["n_selected"],
+        summary["seconds"]["simulate"],
+        summary["seconds"]["fit"],
+    )
+
+
+def run(config, chunks=None, n_workers=None, do_combine=True, start_method=None):
+    """Run a simulation's chunks, then combine them if every chunk is complete.
+
+    Chunks that are already complete in the output directory are skipped, so rerunning the
+    same command after a failure only runs the missing chunks.
 
     Parameters
     ----------
     config : dict
         The run configuration, from config.load_config().
+    chunks : str, optional
+        The chunks to run, e.g. "0-99" or "3,7,12". All chunks by default.
+    n_workers : int or "auto", optional
+        The number of worker processes. The config's run.n_workers by default.
+    do_combine : bool
+        Combine the chunks into the run's catalogs if every chunk is complete.
+    start_method : {"auto", "fork", "spawn"}, optional
+        How to start the worker processes (overrides run.start_method). "auto" uses
+        default_start_method().
 
     Returns
     -------
-    run_info : dict
-        What was written to the run_info.yaml file: the config, derived numbers, timings,
-        memory use, and package versions.
+    failures : dict
+        {chunk: error message} of the chunks that failed.
     """
+    started = time.perf_counter()
     output_dir = Path(config["output"]["dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
-    population_config = config["population"]
-    simulation_config = config["simulation"]
-    n_sim = simulation_config["n_sim"]
-    n_workers = resolve_n_workers(config["fitting"]["n_workers"])
-    timer = StageTimer()
-    started = datetime.datetime.now(datetime.timezone.utc)
+    n_workers = resolve_n_workers(n_workers if n_workers is not None else config["run"]["n_workers"])
 
-    cosmology = build_cosmology(config["cosmology"])
-    logger.info("Cosmology: %r", cosmology)
-
-    with timer("load survey"):
-        survey = load_survey(config["opsim"])
+    logger.info("Loading the survey and building the model.")
+    context = prepare(config)
+    plan = context.plan
+    write_or_check_plan(output_dir, context)
     logger.info(
-        "Loaded %d WFD visits between MJD %.1f and %.1f",
-        len(survey.obs_table),
-        survey.t_start,
-        survey.t_end,
+        "%s: %d objects (expected number of SNe Ia %.0f) in %d chunks of up to %d.",
+        output_dir,
+        plan.n_sim,
+        context.population.n_total,
+        plan.n_chunks,
+        plan.chunk_size,
     )
 
-    with timer("build model"):
-        population = compute_population(survey, cosmology, population_config, simulation_config)
-        source = build_source(survey, cosmology, population, population_config, simulation_config)
-    scale_factor = population.n_total / n_sim
-    logger.info(
-        "Footprint %.0f deg^2; expected %.0f SNe Ia; simulating %d (each represents %.1f).",
-        population.area_deg2,
-        population.n_total,
-        n_sim,
-        scale_factor,
-    )
+    selected = parse_chunk_spec(chunks, plan.n_chunks)
+    todo = [chunk for chunk in selected if not chunk_files.is_complete(output_dir, chunk)]
+    if len(todo) < len(selected):
+        logger.info("Skipping %d chunks that are already complete.", len(selected) - len(todo))
 
-    with timer("simulate"):
-        rng = np.random.default_rng(simulation_config["seed"])
-        lightcurves = simulate(source, n_sim, survey, simulation_config, rng=rng)
-    if config["output"]["save_lightcurves"]:
-        with timer("write light curves"):
-            write_atomically(output_dir / LIGHTCURVES_FILE, lightcurves.to_parquet)
+    # Quiet LightCurveLynx's per-chunk log messages.
+    logging.getLogger("lightcurvelynx").setLevel(logging.WARNING)
+    n_workers = min(n_workers, len(todo)) if todo else 0
+    start_method = start_method or config["run"].get("start_method", "auto")
+    if start_method == "auto":
+        start_method = default_start_method()
+    if start_method not in ("fork", "spawn"):
+        raise ValueError(f"start_method must be auto, fork, or spawn; got {start_method!r}.")
 
-    params_col = lightcurves["params"].copy()
-    lightcurves = lightcurves.drop(columns=["params"])
-    n_observed = int((lightcurves["nobs"] > 0).sum())
-
-    with timer("fit"):
-        fit_rows = fit_lightcurves(
-            lightcurves,
-            params_col,
-            survey.passband_group,
-            simulation_config["salt_model"],
-            population_config["alpha"],
-            population_config["beta"],
-            n_workers=n_workers,
+    failures = {}
+    if n_workers == 1:
+        for n_done, chunk in enumerate(todo, start=1):
+            try:
+                summary = run_chunk(context, chunk, output_dir)
+            except Exception as error:  # Record the failure and keep running the others.
+                failures[chunk] = "".join(traceback.format_exception(error))
+                logger.error("Chunk %d failed:\n%s", chunk, failures[chunk])
+                continue
+            log_chunk(summary, n_done, len(todo))
+    elif n_workers > 1:
+        logger.info(
+            "Running %d chunks with %d worker processes (started by %s).",
+            len(todo),
+            n_workers,
+            start_method,
         )
-        fit_results = build_fit_catalog(
-            fit_rows,
-            lightcurves,
-            population_config["alpha"],
-            population_config["beta"],
-            population_config["M0"],
+        failures = _run_chunks_in_pool(context, todo, output_dir, n_workers, start_method)
+
+    if failures:
+        logger.error("%d chunks failed: %s", len(failures), sorted(failures))
+    missing = [c for c in range(plan.n_chunks) if not chunk_files.is_complete(output_dir, c)]
+    if do_combine and not missing:
+        combine(
+            output_dir,
+            driver={
+                "n_workers": n_workers,
+                "chunks_run": len(todo) - len(failures),
+                "wall_seconds": round(time.perf_counter() - started, 1),
+                "driver_peak_memory_mb": round(peak_memory_mb(), 1),
+                "versions": provenance(),
+            },
         )
-        selected = build_selected_catalog(fit_results)
-
-    write_atomically(output_dir / FITS_FILE, fit_results.to_parquet)
-    write_atomically(output_dir / SELECTED_FILE, selected.to_parquet)
-
-    def write_sim_config(path):
-        # Pass an open file, since np.savez would add ".npz" to a temporary file name.
-        with open(path, "wb") as f:
-            np.savez(f, **legacy_sim_config(config, cosmology))
-
-    write_atomically(output_dir / SIM_CONFIG_NPZ, write_sim_config)
-
-    logger.info(
-        "%d of %d objects observed; %d fit; %d pass the Mitra et al. (2026) cuts.",
-        n_observed,
-        n_sim,
-        len(fit_results),
-        len(selected),
-    )
-
-    run_info = {
-        "config": config,
-        "derived": {
-            "n_visits": len(survey.obs_table),
-            "t_start": float(survey.t_start),
-            "t_end": float(survey.t_end),
-            "area_deg2": float(population.area_deg2),
-            "t0_low": float(population.t0_low),
-            "t0_high": float(population.t0_high),
-            "n_total_expected": float(population.n_total),
-            "scale_factor": float(scale_factor),
-            "n_observed": n_observed,
-            "n_fit": len(fit_results),
-            "n_selected": len(selected),
-        },
-        "performance": {
-            "n_workers": n_workers,
-            "seconds": timer.seconds,
-            "fit_core_seconds_per_fit": round(
-                timer.seconds["fit"] * n_workers / max(len(fit_results), 1), 4
-            ),
-            "peak_memory_mb": round(peak_memory_mb(), 1),
-            "peak_memory_mb_largest_worker": (
-                round(peak_memory_mb(resource.RUSAGE_CHILDREN), 1) if n_workers > 1 else None
-            ),
-        },
-        "versions": provenance(),
-        "host": platform.node(),
-        "started_utc": started.isoformat(timespec="seconds"),
-    }
-
-    def write_run_info(path):
-        with open(path, "w") as f:
-            yaml.safe_dump(run_info, f, sort_keys=False)
-
-    write_atomically(output_dir / RUN_INFO_FILE, write_run_info)
-    logger.info("Wrote outputs to %s", output_dir)
-    return run_info
+    elif missing:
+        logger.info(
+            "%d of %d chunks are not complete yet, so not combining.", len(missing), plan.n_chunks
+        )
+    return failures

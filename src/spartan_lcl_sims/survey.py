@@ -1,6 +1,7 @@
 """The survey: the first year of WFD visits from an OpSim, and the LSST passbands."""
 
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 
 from lightcurvelynx.astro_utils.passbands import PassbandGroup
@@ -32,7 +33,7 @@ def load_survey(opsim_config):
     survey : Survey
     """
     opsim_file = opsim_config["file"]
-    with sqlite3.connect(opsim_file) as con:
+    with closing(sqlite3.connect(opsim_file)) as con:
         t_start = con.execute("SELECT MIN(observationStartMJD) FROM observations").fetchone()[0]
     t_end = t_start + opsim_config["survey_days"]
 

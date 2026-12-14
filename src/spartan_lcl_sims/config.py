@@ -8,7 +8,7 @@ import astropy.cosmology
 import yaml
 
 # The top-level sections every config must have.
-REQUIRED_SECTIONS = ["output", "opsim", "cosmology", "population", "simulation", "fitting"]
+REQUIRED_SECTIONS = ["output", "opsim", "cosmology", "population", "simulation", "run"]
 
 # The config values that are file system paths, as (section, key). Environment variables
 # (e.g. $SCRATCH) and ~ are expanded; relative paths are taken relative to the current

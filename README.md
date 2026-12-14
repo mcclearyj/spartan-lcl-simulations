@@ -16,12 +16,14 @@ spartan-lcl-simulations/
 │   ├── model.py              # the rate-normalized SN Ia population and SncosmoWrapperModel
 │   ├── simulate.py           # simulate one chunk → lightcurves parquet
 │   ├── salt_fitting.py       # SALT light-curve fitting & quality cuts definitions
-│   ├── fit.py                # fit one chunk's light curves with a CPU-aware worker pool
-│   ├── combine.py            # merge chunks, global scale_factor, cuts, blind file
+│   ├── fit.py                # fit one chunk's light curves; the fit and blind selected catalogs
+│   ├── chunks.py             # split a run into chunks: object ids, random streams, file names
+│   ├── run.py                # the driver: load the survey once, run chunks in a worker pool
+│   ├── combine.py            # merge chunks into the run's catalogs and run_info.yaml
+│   ├── utils.py              # atomic file writes, memory use, package versions
 │   └── cli.py                # Command-line interface for pipeline. 
 ├── hpc/                      # HPC run scripts [empty for now!]
-│   ├── job_run_chunks.sh     # Slurm job array: one task per chunk
-│   └── job_combine.sh        # Combine outputs after arrays finish (afterok dependency)
+│   └── job_run.sh            # Slurm job: one node runs every chunk of a run
 ├── sims/                     # Simulation outputs: Parquet light curves and SALT fit results
 ├── tests/                    # End-to-end test with a tiny N (`pytest tests`)
 ├── jem-notebooks/            # Notebooks for testing out production code before adding to package
@@ -59,22 +61,31 @@ The DP2 notebook (`jem-rubin_dp2.ipynb`) uses the DP2 visit/detector table, `vis
 spartan-lcl-sims run --config configs/dr1_w0wa.yaml
 ```
 
-This simulates `simulation.n_sim` objects, fits them, and writes to `output.dir`:
+A run simulates `simulation.n_sim` objects (an integer, or `full` for the expected number of SNe Ia), split into chunks of `simulation.chunk_size` objects:
 
-- `fits.parquet` — Every fitted object, with its truth values, fit results and covariance, and quality cut flags.
+- **Driver**: the `run` command's own process. It loads the survey and builds the model once, then starts `run.n_workers` worker processes (`auto`: one per physical CPU core).
+- **Workers**: each takes chunks one at a time, simulates and fits the chunk's objects, and writes the chunk's files. On Linux the workers start as copies of the driver, with the survey and model already in memory.
+- **Chunks**: chunk *i* holds the objects with ids `[i * chunk_size, (i + 1) * chunk_size)`, and its random numbers come from `(seed, i)`, so its results do not depend on the number of chunks or on which worker ran it.
+
+When every chunk is complete, the driver combines them. The output directory (`output.dir`) then holds:
+
+- `plan.yaml` — The config and the numbers derived from it (footprint area, expected number of SNe Ia, scale factor, chunks). Written before any chunk runs.
+- `chunks/` — Each chunk's `fits_NNNNN.parquet`, `lightcurves_NNNNN.parquet` (only if `output.save_lightcurves` is true), and `chunk_NNNNN.yaml` summary, which is written last and marks the chunk as complete.
+- `fits.parquet` — Every fitted object, with its truth values, fit results and covariance, and quality cut flags. Objects are identified by `id`, which matches the light curve files.
 - `selected_fits.parquet` — The objects passing the Mitra et al. (2026) cuts, without truth or truth-derived columns (for blind analyses).
-- `lightcurves.parquet` — The simulated light curves (the truth catalog), only if `output.save_lightcurves` is true.
-- `run_info.yaml` — The config used, derived numbers (footprint area, expected number of SNe Ia, scale factor), timings, peak memory, and package versions.
+- `run_info.yaml` — The plan, the totals, the core-seconds of each stage and the time per fit, peak memory, and package versions.
 - `sim_config.npz` — The settings in the format the notebook used to write.
+
+**Resuming:** rerunning the same command skips the chunks that are already complete, so an interrupted run only redoes the missing chunks. A rerun whose config differs from the run's `plan.yaml` is refused; use a new output directory instead.
 
 Options override the config for a single run, for example a quick test:
 
 ```bash
-spartan-lcl-sims run --config configs/dr1_w0wa.yaml --n-sim 500 --output-dir /tmp/test --workers auto --save-lightcurves
+spartan-lcl-sims run --config configs/dr1_w0wa.yaml --n-sim 600 --chunk-size 200 --output-dir /tmp/test --workers 2 --save-lightcurves
 ```
 
-Other commands are possible:
+`--chunks 0-99` runs only some of the chunks (e.g. to split a run between nodes, one driver per node). The chunks are combined by whichever run completes the last one, or explicitly with:
 
 ```bash
-spartan-lcl-sims simulate|fit|run|combine --config X --chunk N
+spartan-lcl-sims combine --run-dir /path/to/output_dir
 ```

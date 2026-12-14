@@ -25,7 +25,7 @@ def true_peak_mb(x0):
     return -2.5 * np.log10(x0) + 10.635
 
 
-def simulate(source, n_sim, survey, simulation_config, rng):
+def simulate(source, n_sim, survey, simulation_config, rng, id_start=0, progress_bar=True):
     """Simulate n_sim objects from the model.
 
     Parameters
@@ -40,6 +40,10 @@ def simulate(source, n_sim, survey, simulation_config, rng):
         The ``simulation`` section of the run config.
     rng : numpy.random.Generator
         The random number generator.
+    id_start : int
+        The id of the first object. Objects get the ids id_start, id_start + 1, ...
+    progress_bar : bool
+        Show LightCurveLynx's per-object progress bar.
 
     Returns
     -------
@@ -54,7 +58,10 @@ def simulate(source, n_sim, survey, simulation_config, rng):
         rest_time_window_offset=tuple(simulation_config["rest_window"]),
         param_cols=list(TRUTH_COLS),
         rng=rng,
+        progress_bar=progress_bar,
     )
+    # LightCurveLynx numbers the objects of each call from 0.
+    lightcurves["id"] += id_start
 
     # LightCurveLynx names each saved parameter column "node_parameter"; rename them to
     # true_*. Also rename the true redshift z to redshift, the name used in the fit files.

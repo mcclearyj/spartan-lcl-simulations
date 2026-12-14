@@ -46,8 +46,8 @@ def test_resolve_path_expands_environment(monkeypatch, tmp_path):
 
 def test_load_config_requires_sections(tmp_path):
     config = yaml.safe_load((CONFIG_DIR / "dr1_w0wa.yaml").read_text())
-    del config["fitting"]
+    del config["run"]
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(config))
-    with pytest.raises(ValueError, match="fitting"):
+    with pytest.raises(ValueError, match="run"):
         load_config(path)
