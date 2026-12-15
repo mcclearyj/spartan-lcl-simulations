@@ -69,12 +69,11 @@ A run simulates `simulation.n_sim` objects (an integer, or `full` for the expect
 
 When every chunk is complete, the driver combines them. The output directory (`output.dir`) then holds:
 
-- `plan.yaml` — The config and the numbers derived from it (footprint area, expected number of SNe Ia, scale factor, chunks). Written before any chunk runs.
+- `run_plan.yaml` — The config and the numbers derived from it (footprint area, expected number of SNe Ia, scale factor, chunks). Written before any chunk runs.
 - `chunks/` — Each chunk's `fits_NNNNN.parquet`, `lightcurves_NNNNN.parquet` (only if `output.save_lightcurves` is true), and `chunk_NNNNN.yaml` summary, which is written last and marks the chunk as complete.
 - `fits.parquet` — Every fitted object, with its truth values, fit results and covariance, and quality cut flags. Objects are identified by `id`, which matches the light curve files.
 - `selected_fits.parquet` — The objects passing the Mitra et al. (2026) cuts, without truth or truth-derived columns (for blind analyses).
-- `run_info.yaml` — The plan, the totals, the core-seconds of each stage and the time per fit, peak memory, and package versions.
-- `sim_config.npz` — The settings in the format the notebook used to write.
+- `run_summary.yaml` — The plan, the totals, the core-seconds of each stage and the time per fit, peak memory, and package versions.
 
 **Resuming:** rerunning the same command skips the chunks that are already complete, so an interrupted run only redoes the missing chunks. A rerun whose config differs from the run's `plan.yaml` is refused; use a new output directory instead.
 

@@ -20,42 +20,15 @@ import pandas as pd
 from spartan_lcl_sims import chunks as chunk_files
 from spartan_lcl_sims.config import build_cosmology
 from spartan_lcl_sims.fit import build_selected_catalog
-from spartan_lcl_sims.utils import read_yaml, utc_now, write_atomically, write_parquet, write_yaml
+from spartan_lcl_sims.utils import read_yaml, utc_now, write_parquet, write_yaml
 
 logger = logging.getLogger(__name__)
 
 # The run's plan, written before any chunk runs: the config and the numbers derived from it.
-PLAN_FILE = "plan.yaml"
-RUN_INFO_FILE = "run_info.yaml"
-FITS_FILE = "fits.parquet"
-SELECTED_FILE = "selected_fits.parquet"
-SIM_CONFIG_NPZ = "sim_config.npz"
-
-
-def legacy_sim_config(config, cosmology, n_sim):
-    """The settings in the format the notebook saved as sim_config_*.npz."""
-    population, simulation = config["population"], config["simulation"]
-    return {
-        "cosmology": type(cosmology).__name__,
-        "H0": cosmology.H0.value,
-        "Omega_m": cosmology.Om0,
-        "w0": getattr(cosmology, "w0", -1.0),
-        "wa": getattr(cosmology, "wa", 0.0),
-        "z_min": population["z_min"],
-        "z_max": population["z_max"],
-        "N_SIM": n_sim,
-        "alpha": population["alpha"],
-        "beta": population["beta"],
-        "M0": population["M0"],
-        "M_abs_scatter": population["M_abs_scatter"],
-        "x1_mean": population["x1"]["mean"],
-        "x1_sigma": population["x1"]["sigma"],
-        "c_mean": population["c"]["mean"],
-        "c_sigma": population["c"]["sigma"],
-        "seed": simulation["seed"],
-        "salt_model": simulation["salt_model"],
-    }
-
+PLAN_FILE = "run_plan.yaml"
+RUN_INFO_FILE = "run_summary.yaml"
+FITS_FILE = "lc_fits.parquet"
+SELECTED_FILE = "selected_lc_fits.parquet"
 
 def combine(output_dir, driver=None):
     """Combine every chunk of the run in output_dir. Every chunk must be complete.
@@ -93,14 +66,6 @@ def combine(output_dir, driver=None):
     write_parquet(output_dir / SELECTED_FILE, selected)
 
     cosmology = build_cosmology(config["cosmology"])
-    sim_config = legacy_sim_config(config, cosmology, plan["derived"]["n_sim"])
-
-    def write_sim_config(path):
-        # Pass an open file, since np.savez would add ".npz" to a temporary file name.
-        with open(path, "wb") as f:
-            np.savez(f, **sim_config)
-
-    write_atomically(output_dir / SIM_CONFIG_NPZ, write_sim_config)
 
     def total(key):
         return int(sum(s[key] for s in summaries))
