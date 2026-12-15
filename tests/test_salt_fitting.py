@@ -22,13 +22,18 @@ TRUTH = {
 }  # fmt: skip
 
 
+@pytest.fixture(autouse=True, scope="module")
+def lsst_passbands():
+    salt_fitting.register_passbands()
+
+
 def fit(name):
     lightcurves = pd.read_csv(LIGHTCURVES)
     lightcurve = lightcurves[lightcurves["object"] == name].drop(columns="object")
-    params = {f"source.{key}": value for key, value in TRUTH[name].items()}
-    row = salt_fitting.fit_one((0, lightcurve, params, "salt3-nir", 0.17, 3.12))
+    redshift = TRUTH[name]["redshift"]
+    row = salt_fitting.fit_one(lightcurve, redshift, "salt3-nir", 0.17, 3.12)
     assert row is not None
-    return salt_fitting.apply_quality_cuts(pd.DataFrame([row])).iloc[0]
+    return salt_fitting.apply_quality_cuts(pd.DataFrame([{"redshift": redshift, **row}])).iloc[0]
 
 
 @pytest.mark.parametrize("name", list(TRUTH))

@@ -190,14 +190,11 @@ def run_chunk(context, chunk, output_dir, progress_bar=False):
     start = time.perf_counter()
     if config["output"]["save_lightcurves"]:
         write_atomically(chunk_files.lightcurves_path(output_dir, chunk), lightcurves.to_parquet)
-    params_col = lightcurves["params"].copy()
-    lightcurves = lightcurves.drop(columns=["params"])
     seconds["write light curves"] = time.perf_counter() - start
 
     start = time.perf_counter()
     fit_rows = fit_lightcurves(
         lightcurves,
-        params_col,
         context.survey.passband_group,
         simulation_config["salt_model"],
         population_config["alpha"],

@@ -194,14 +194,21 @@ def grid_start(data, model, t0_bounds):
     return start
 
 
-def fit_one(args):
-    """Fit a single object with a SALT model, holding the redshift fixed at its true value.
+def fit_one(lightcurve, redshift, model_name, alpha, beta):
+    """Fit a single object with a SALT model, holding the redshift fixed.
+
+    The simulation's passbands must already be registered with sncosmo (register_passbands()).
 
     Parameters
     ----------
-    args : tuple
-        (idx, lightcurve, params_dict, model_name, alpha, beta). Packed as a single tuple so
-        the function can be used directly with Executor.map().
+    lightcurve : pandas.DataFrame or None
+        The object's light curve (filter, mjd, flux, fluxerr, is_saturated).
+    redshift : float
+        The object's redshift, held fixed in the fit.
+    model_name : str
+        The sncosmo SALT model to fit.
+    alpha, beta : float
+        The Tripp parameters used to propagate the fit covariance to mu.
 
     Returns
     -------
@@ -209,11 +216,9 @@ def fit_one(args):
         The fit results and coverage statistics, or None if the object did not pass
         the pre-selection in prepare_data() or the fit failed.
     """
-    idx, lightcurve, params_dict, model_name, alpha, beta = args
     if not BAND_NAMES:
-        register_passbands()
+        raise RuntimeError("Register the simulation's passbands (register_passbands()) before fitting.")
 
-    redshift = params_dict["source.redshift"]
     model = sncosmo.Model(source=model_name)
     data = prepare_data(lightcurve, redshift, model)
     if data is None:
@@ -254,8 +259,6 @@ def fit_one(args):
     n_bands_snr4 = len(np.unique(data["band"][in_fit & (snr > 4.0)]))
 
     row = {
-        "idx": idx,
-        "redshift": redshift,
         "success": result.success,
         "ndof": result.ndof,
         "chisq": result.chisq,
@@ -264,7 +267,6 @@ def fit_one(args):
         "first_fit_phase": float(fit_phase[in_fit].min()) if np.any(in_fit) else np.nan,
     }
     for name in FIT_PARAMS:
-        row[f"true_{name}"] = params_dict[f"source.{name}"]
         row[f"fit_{name}"] = result.parameters[result.param_names.index(name)]
         row[f"err_{name}"] = result.errors.get(name, np.nan)
 

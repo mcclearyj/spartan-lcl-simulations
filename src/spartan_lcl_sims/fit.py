@@ -6,25 +6,35 @@ import pandas as pd
 from spartan_lcl_sims import salt_fitting
 from spartan_lcl_sims.simulate import true_peak_mb
 
-# Columns copied from the light curve (truth) file into the fit file. id, ra, and dec are
-# kept in the blind selected catalog; true_mu and true_mB are not.
-CATALOG_COLS = ["id", "ra", "dec"]
-TRUTH_COPY_COLS = ["true_mu", "true_mB"]
+# Columns copied from the light curve file into the fit catalog, as {light curve column: fit
+# catalog column}: the object's id, position, and (true) redshift, and its other true
+# parameters. The blind selected catalog keeps id, ra, dec, and redshift, and drops true_*.
+LIGHTCURVE_COLS = {
+    "id": "id",
+    "ra": "ra",
+    "dec": "dec",
+    "redshift": "redshift",
+    "t0": "true_t0",
+    "true_x0": "true_x0",
+    "true_x1": "true_x1",
+    "true_c": "true_c",
+    "true_M_abs": "true_M_abs",
+    "true_mu": "true_mu",
+    "true_mB": "true_mB",
+}
 
 # Columns computed with the true alpha, beta, M0, which an observer would have to infer.
 # They are dropped from the blind selected catalog.
 TRUTH_DERIVED_COLS = ["fit_mu", "var_mu_fit", "err_mu_fit"]
 
 
-def fit_lightcurves(lightcurves, params_col, passband_group, salt_model, alpha, beta):
+def fit_lightcurves(lightcurves, passband_group, salt_model, alpha, beta):
     """Fit every observed object (nobs > 0) that passes the pre-selection, in this process.
 
     Parameters
     ----------
     lightcurves : pandas.DataFrame
-        The simulated objects, with a nested ``lightcurve`` column and ``nobs``.
-    params_col : pandas.Series
-        The sampled parameters of each object (the ``params`` column of the simulation).
+        The simulated objects, with id, redshift, nobs, and a nested ``lightcurve`` column.
     passband_group : PassbandGroup
         The passbands used in the simulation, registered with sncosmo for the fit.
     salt_model : str
@@ -35,24 +45,22 @@ def fit_lightcurves(lightcurves, params_col, passband_group, salt_model, alpha, 
     Returns
     -------
     fit_rows : list of dict
-        One row per fitted object, in the order of the light curves. Each row's idx is the
-        object's row in ``lightcurves``.
+        One row per fitted object, in the order of the light curves, identified by its id.
     """
     salt_fitting.register_passbands(passband_group)
 
-    observed = lightcurves["nobs"].to_numpy() > 0
     fit_rows = []
-    for idx in np.flatnonzero(observed):
-        task = (idx, lightcurves.iloc[idx]["lightcurve"], params_col.iloc[idx], salt_model, alpha, beta)
-        row = salt_fitting.fit_one(task)
+    for i in np.flatnonzero(lightcurves["nobs"].to_numpy() > 0):
+        obj = lightcurves.iloc[i]
+        row = salt_fitting.fit_one(obj["lightcurve"], obj["redshift"], salt_model, alpha, beta)
         if row is not None:
-            fit_rows.append(row)
+            fit_rows.append({"id": obj["id"], **row})
     return fit_rows
 
 
 def build_fit_catalog(fit_rows, lightcurves, alpha, beta, M0):
-    """Combine the fit rows with catalog columns from the light curves, apply the quality
-    cuts, and compute the fitted mB and Tripp mu.
+    """Combine the fit rows with the catalog and truth columns of the light curves
+    (LIGHTCURVE_COLS), apply the quality cuts, and compute the fitted mB and Tripp mu.
 
     Objects are identified by their id column.
 
@@ -63,12 +71,9 @@ def build_fit_catalog(fit_rows, lightcurves, alpha, beta, M0):
     """
     if not fit_rows:
         return pd.DataFrame()
-    fit_results = salt_fitting.apply_quality_cuts(pd.DataFrame(fit_rows).set_index("idx"))
-
-    fit_results = pd.concat(
-        [lightcurves.loc[fit_results.index, CATALOG_COLS + TRUTH_COPY_COLS], fit_results],
-        axis=1,
-    )
+    truth = pd.DataFrame(lightcurves[list(LIGHTCURVE_COLS)]).rename(columns=LIGHTCURVE_COLS)
+    fit_results = truth.merge(pd.DataFrame(fit_rows), on="id", validate="one_to_one")
+    fit_results = salt_fitting.apply_quality_cuts(fit_results)
 
     # Convert the fitted SALT amplitude to apparent B-band magnitude, then the Tripp mu.
     # The fit covariance was already propagated to var_mu_fit in salt_fitting.fit_one(),
@@ -77,8 +82,7 @@ def build_fit_catalog(fit_rows, lightcurves, alpha, beta, M0):
     fit_results["fit_mu"] = (
         fit_results["fit_mB"] + alpha * fit_results["fit_x1"] - beta * fit_results["fit_c"] - M0
     )
-    # A plain DataFrame indexed 0, 1, ...: the id column identifies the objects.
-    return pd.DataFrame(fit_results).reset_index(drop=True)
+    return fit_results
 
 
 def build_selected_catalog(fit_results):

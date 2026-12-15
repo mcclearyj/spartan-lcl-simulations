@@ -21,7 +21,7 @@ from spartan_lcl_sims.combine import (
     SELECTED_FILE,
 )
 from spartan_lcl_sims.config import load_config
-from spartan_lcl_sims.fit import TRUTH_DERIVED_COLS
+from spartan_lcl_sims.fit import LIGHTCURVE_COLS, TRUTH_DERIVED_COLS
 from spartan_lcl_sims.run import run, simulate_chunks
 from spartan_lcl_sims.utils import read_yaml
 
@@ -74,8 +74,9 @@ def test_ids_and_totals(small_run):
     fits = pd.read_parquet(small_run / FITS_FILE)
     assert fits["id"].is_unique and fits["id"].is_monotonic_increasing
     truth = lightcurves.set_index("id").loc[fits["id"]]
-    np.testing.assert_allclose(fits["true_mu"].to_numpy(), truth["true_mu"].to_numpy())
-    np.testing.assert_allclose(fits["redshift"].to_numpy(), truth["redshift"].to_numpy())
+    for lightcurve_col, fit_col in LIGHTCURVE_COLS.items():
+        if lightcurve_col != "id":
+            np.testing.assert_array_equal(fits[fit_col].to_numpy(), truth[lightcurve_col].to_numpy())
 
     run_info = read_yaml(small_run / RUN_INFO_FILE)
     summaries = [read_yaml(chunk_files.summary_path(small_run, c)) for c in range(N_CHUNKS)]
