@@ -22,8 +22,8 @@ spartan-lcl-simulations/
 │   ├── combine.py            # merge chunks into the run's catalogs and run_summary.yaml
 │   ├── utils.py              # atomic file writes, memory use, package versions
 │   └── cli.py                # Command-line interface for pipeline. 
-├── hpc/                      # HPC run scripts [empty for now!]
-│   └── job_run.sh            # Slurm job: one node runs every chunk of a run
+├── hpc/                      # HPC run scripts
+│   └── job_run.sh            # Slurm job: one node runs every chunk of a run, then combines them
 ├── sims/                     # Simulation outputs: Parquet light curves and SALT fit results
 ├── tests/                    # End-to-end test with a tiny N (`pytest tests`)
 ├── jem-notebooks/            # Notebooks for testing out production code before adding to package
@@ -95,3 +95,23 @@ spartan-lcl-sims run --config configs/dr1_w0wa.yaml --n-sim 600 --chunk-size 200
 `--chunks 0-99` runs only some of the chunks (e.g. to split a run between nodes, one `simulate` per node, then one `combine`).
 
 `combine` finds the run from its config (`output.dir`, or `--output-dir` if the run was written elsewhere), or from `--run-dir /path/to/output_dir`. It combines the run as recorded in its `run_plan.yaml`, and refuses if any chunk is not complete.
+
+## Running on NERSC (Perlmutter)
+
+`hpc/job_run.sh` runs `spartan-lcl-sims run` on one CPU node: the driver loads the survey once and runs the chunks with one worker per physical core (128), then combines them. Submit it from the repository root, since the config's relative paths (such as `opsim.file`) are relative to the directory the job runs in. Any options after the config are passed to `spartan-lcl-sims run`:
+
+```bash
+# A quick test on the debug QOS (options given to sbatch override the script's #SBATCH lines).
+sbatch -q debug -t 00:10:00 hpc/job_run.sh configs/dr1_lcdm.yaml \
+    --n-sim 50000 --output-dir $SCRATCH/spartan/lcdm_50k
+
+# The full population, with the log next to the outputs.
+sbatch --output=$SCRATCH/spartan/%x_%j.log hpc/job_run.sh configs/dr1_lcdm.yaml \
+    --n-sim full --output-dir $SCRATCH/spartan/dr1_lcdm_full
+```
+
+- **Defaults:** account `m1727`, QOS `regular`, one node, one hour, and a log `spartan-lcl_<jobid>.log` in the directory the job was submitted from.
+- **Environment:** the job activates the conda environment `$SPARTAN_ENV` (a name or a path; default `spartan-lcl`), e.g. `SPARTAN_ENV=/global/common/software/m1727/$USER/envs/spartan-lcl sbatch hpc/job_run.sh ...`. Python imports many small files, so an environment under `/global/common/software` starts faster than one in `$HOME`.
+- **Timing:** the log has a timestamp when the job starts, when the environment is active, and when the run finishes, around the run's own log lines.
+- **Failures:** if the job fails or runs out of time, submit the same command again: the complete chunks are skipped.
+- **Outputs:** `$SCRATCH` is fast but purged; copy finished runs to long-term storage (e.g. CFS).
