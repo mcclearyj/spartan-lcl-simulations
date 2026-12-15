@@ -21,7 +21,12 @@ from pathlib import Path
 
 from spartan_lcl_sims import chunks as chunk_files
 from spartan_lcl_sims.chunks import ChunkPlan, parse_chunk_spec
-from spartan_lcl_sims.combine import PLAN_FILE, combine
+from spartan_lcl_sims.combine import (
+    PLAN_FILE,
+    changed_sections,
+    combine,
+    remove_combined,
+)
 from spartan_lcl_sims.config import build_cosmology
 from spartan_lcl_sims.fit import build_fit_catalog, build_selected_catalog, fit_lightcurves
 from spartan_lcl_sims.model import Population, build_source, compute_population
@@ -38,11 +43,6 @@ from spartan_lcl_sims.utils import (
 )
 
 logger = logging.getLogger(__name__)
-
-# The config sections that determine the simulated objects. Rerunning into an output
-# directory whose plan has different values for these is refused.
-SCIENCE_SECTIONS = ["opsim", "cosmology", "population", "simulation"]
-
 
 @dataclass
 class RunContext:
@@ -78,7 +78,7 @@ def prepare(config):
 
 
 def plan_record(context):
-    """What plan.yaml holds: the config and the numbers derived from it."""
+    """What the run plan holds: the config and the numbers derived from it."""
     population, plan = context.population, context.plan
     return {
         "config": context.config,
@@ -99,27 +99,35 @@ def plan_record(context):
     }
 
 
-def write_or_check_plan(output_dir, context):
-    """Write the plan of a new run, or check that a rerun matches the existing plan."""
-    path = Path(output_dir) / PLAN_FILE
-    record = plan_record(context)
-    if not path.exists():
-        write_yaml(path, record)
-        return
+def write_or_check_plan(output_dir, context, overwrite_all=False):
+    """Write the plan of a new run, or check that a rerun matches the existing plan.
 
-    existing = read_yaml(path)
-    changed = [
-        name
-        for name in SCIENCE_SECTIONS
-        if existing["config"].get(name) != context.config.get(name)
-    ]
-    if existing["derived"]["n_sim"] != context.plan.n_sim:
-        changed.append("n_sim")
-    if changed:
-        raise ValueError(
-            f"{output_dir} holds a run with a different config ({', '.join(changed)} differ). "
-            "Use a new output directory, or delete this one to start over."
+    If the existing plan differs and overwrite_all is true, the old run's chunks and combined
+    outputs are deleted and the new plan replaces it. Otherwise a differing plan is refused,
+    so that chunks of different configs are never mixed.
+    """
+    path = Path(output_dir) / PLAN_FILE
+    if path.exists():
+        existing = read_yaml(path)
+        changed = changed_sections(existing["config"], context.config)
+        if existing["derived"]["n_sim"] != context.plan.n_sim:
+            changed.append("n_sim")
+        if not changed:
+            return
+        if not overwrite_all:
+            raise ValueError(
+                f"{output_dir} holds a run with a different config ({', '.join(changed)} "
+                "differ). Use a new output directory, or start over in this one with "
+                "--overwrite (running every chunk)."
+            )
+        logger.warning(
+            "Overwriting the run in %s, whose config differs (%s): deleting its chunks.",
+            output_dir,
+            ", ".join(changed),
         )
+        chunk_files.remove_all_chunks(output_dir)
+        remove_combined(output_dir)
+    write_yaml(path, plan_record(context))
 
 
 def available_cores():
@@ -298,8 +306,8 @@ def log_chunk(summary, n_done, n_todo):
     )
 
 
-def run(config, chunks=None, n_workers=None, do_combine=True, start_method=None):
-    """Run a simulation's chunks, then combine them if every chunk is complete.
+def simulate_chunks(config, chunks=None, n_workers=None, overwrite=False, start_method=None):
+    """Simulate and fit a run's chunks, writing each chunk's files. Does not combine them.
 
     Chunks that are already complete in the output directory are skipped, so rerunning the
     same command after a failure only runs the missing chunks.
@@ -312,26 +320,38 @@ def run(config, chunks=None, n_workers=None, do_combine=True, start_method=None)
         The chunks to run, e.g. "0-99" or "3,7,12". All chunks by default.
     n_workers : int or "auto", optional
         The number of worker processes. The config's run.n_workers by default.
-    do_combine : bool
-        Combine the chunks into the run's catalogs if every chunk is complete.
+    overwrite : bool
+        Rerun the selected chunks even if they are complete. If the output directory holds a
+        run with a different config, overwrite deletes it and starts the new run there, but
+        only when every chunk is selected (so chunks of the two configs are never mixed).
     start_method : {"auto", "fork", "spawn"}, optional
         How to start the worker processes (overrides run.start_method). "auto" uses
         default_start_method().
 
     Returns
     -------
-    failures : dict
-        {chunk: error message} of the chunks that failed.
+    result : dict
+        "failures": {chunk: error message} of the chunks that failed; "complete": whether
+        every chunk of the run is now complete; "driver": information about this command,
+        for the run summary.
     """
     started = time.perf_counter()
     output_dir = Path(config["output"]["dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
     n_workers = resolve_n_workers(n_workers if n_workers is not None else config["run"]["n_workers"])
+    start_method = start_method or config["run"].get("start_method", "auto")
+    if start_method == "auto":
+        start_method = default_start_method()
+    if start_method not in ("fork", "spawn"):
+        raise ValueError(f"start_method must be auto, fork, or spawn; got {start_method!r}.")
 
     logger.info("Loading the survey and building the model.")
     context = prepare(config)
     plan = context.plan
-    write_or_check_plan(output_dir, context)
+    selected = parse_chunk_spec(chunks, plan.n_chunks)
+    write_or_check_plan(
+        output_dir, context, overwrite_all=overwrite and len(selected) == plan.n_chunks
+    )
     logger.info(
         "%s: %d objects (expected number of SNe Ia %.0f) in %d chunks of up to %d.",
         output_dir,
@@ -341,20 +361,24 @@ def run(config, chunks=None, n_workers=None, do_combine=True, start_method=None)
         plan.chunk_size,
     )
 
-    selected = parse_chunk_spec(chunks, plan.n_chunks)
-    todo = [chunk for chunk in selected if not chunk_files.is_complete(output_dir, chunk)]
-    if len(todo) < len(selected):
-        logger.info("Skipping %d chunks that are already complete.", len(selected) - len(todo))
+    if overwrite:
+        todo = selected
+    else:
+        todo = [chunk for chunk in selected if not chunk_files.is_complete(output_dir, chunk)]
+        if len(todo) < len(selected):
+            logger.info(
+                "Skipping %d chunks that are already complete (--overwrite reruns them).",
+                len(selected) - len(todo),
+            )
+    if todo:
+        # Rerunning any chunk makes the combined outputs out of date.
+        remove_combined(output_dir)
+        for chunk in todo:
+            chunk_files.remove_chunk(output_dir, chunk)
 
     # Quiet LightCurveLynx's per-chunk log messages.
     logging.getLogger("lightcurvelynx").setLevel(logging.WARNING)
     n_workers = min(n_workers, len(todo)) if todo else 0
-    start_method = start_method or config["run"].get("start_method", "auto")
-    if start_method == "auto":
-        start_method = default_start_method()
-    if start_method not in ("fork", "spawn"):
-        raise ValueError(f"start_method must be auto, fork, or spawn; got {start_method!r}.")
-
     failures = {}
     if n_workers == 1:
         for n_done, chunk in enumerate(todo, start=1):
@@ -377,19 +401,33 @@ def run(config, chunks=None, n_workers=None, do_combine=True, start_method=None)
     if failures:
         logger.error("%d chunks failed: %s", len(failures), sorted(failures))
     missing = [c for c in range(plan.n_chunks) if not chunk_files.is_complete(output_dir, c)]
-    if do_combine and not missing:
-        combine(
-            output_dir,
-            driver={
-                "n_workers": n_workers,
-                "chunks_run": len(todo) - len(failures),
-                "wall_seconds": round(time.perf_counter() - started, 1),
-                "driver_peak_memory_mb": round(peak_memory_mb(), 1),
-                "versions": provenance(),
-            },
-        )
-    elif missing:
-        logger.info(
-            "%d of %d chunks are not complete yet, so not combining.", len(missing), plan.n_chunks
-        )
-    return failures
+    if missing:
+        logger.info("%d of %d chunks are not complete yet.", len(missing), plan.n_chunks)
+    return {
+        "failures": failures,
+        "complete": not missing,
+        "driver": {
+            "n_workers": n_workers,
+            "chunks_run": len(todo) - len(failures),
+            "wall_seconds": round(time.perf_counter() - started, 1),
+            "driver_peak_memory_mb": round(peak_memory_mb(), 1),
+            "versions": provenance(),
+        },
+    }
+
+
+def run(config, chunks=None, n_workers=None, overwrite=False, start_method=None):
+    """Simulate and fit a run's chunks (simulate_chunks()), then combine them if every chunk
+    is complete. Takes the same arguments as simulate_chunks().
+
+    Returns
+    -------
+    failures : dict
+        {chunk: error message} of the chunks that failed.
+    """
+    result = simulate_chunks(config, chunks, n_workers, overwrite, start_method)
+    if result["complete"]:
+        combine(config["output"]["dir"], driver=result["driver"])
+    else:
+        logger.info("Not combining until every chunk is complete.")
+    return result["failures"]

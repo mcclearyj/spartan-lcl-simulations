@@ -9,12 +9,20 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+import yaml
 
 from spartan_lcl_sims import chunks as chunk_files
-from spartan_lcl_sims.combine import FITS_FILE, RUN_INFO_FILE, SELECTED_FILE, SIM_CONFIG_NPZ
+from spartan_lcl_sims.cli import main
+from spartan_lcl_sims.combine import (
+    COMBINED_FILES,
+    FITS_FILE,
+    PLAN_FILE,
+    RUN_INFO_FILE,
+    SELECTED_FILE,
+)
 from spartan_lcl_sims.config import load_config
 from spartan_lcl_sims.fit import TRUTH_DERIVED_COLS
-from spartan_lcl_sims.run import PLAN_FILE, run
+from spartan_lcl_sims.run import run, simulate_chunks
 from spartan_lcl_sims.utils import read_yaml
 
 CONFIG_FILE = Path(__file__).parents[1] / "configs" / "dr1_w0wa.yaml"
@@ -48,7 +56,7 @@ def small_run(base_config, tmp_path_factory):
 
 
 def test_outputs_written(small_run):
-    for name in [PLAN_FILE, RUN_INFO_FILE, FITS_FILE, SELECTED_FILE, SIM_CONFIG_NPZ]:
+    for name in [PLAN_FILE, RUN_INFO_FILE, FITS_FILE, SELECTED_FILE]:
         assert (small_run / name).exists(), name
     for chunk in range(N_CHUNKS):
         assert chunk_files.is_complete(small_run, chunk)
@@ -131,8 +139,82 @@ def test_refuses_changed_config(small_run, base_config, tmp_path):
         run(config, n_workers=1)
 
 
-def test_legacy_sim_config(small_run):
-    sim_config = {key: value.item() for key, value in np.load(small_run / SIM_CONFIG_NPZ).items()}
-    assert sim_config["cosmology"] == "Flatw0waCDM"
-    assert sim_config["w0"] == -0.9 and sim_config["wa"] == 0.3
-    assert sim_config["N_SIM"] == N_SIM
+def copy_run(small_run, tmp_path):
+    output_dir = tmp_path / "run"
+    shutil.copytree(small_run, output_dir)
+    return output_dir
+
+
+def write_config(config, path):
+    path.write_text(yaml.safe_dump(config))
+    return str(path)
+
+
+def test_simulate_does_not_combine(small_run, base_config, tmp_path):
+    output_dir = copy_run(small_run, tmp_path)
+    chunk_files.remove_chunk(output_dir, 1)
+    result = simulate_chunks(config_in(base_config, output_dir), n_workers=1)
+    assert result["failures"] == {} and result["complete"]
+    # Rerunning a chunk deletes the out-of-date combined outputs, and simulate does not
+    # write new ones.
+    assert not any((output_dir / name).exists() for name in COMBINED_FILES)
+
+
+def test_combine_from_config_or_run_dir(small_run, base_config, tmp_path):
+    output_dir = copy_run(small_run, tmp_path)
+    config_file = write_config(config_in(base_config, output_dir), tmp_path / "config.yaml")
+
+    for name in COMBINED_FILES:
+        (output_dir / name).unlink()
+    main(["combine", "--config", config_file])
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(output_dir / FITS_FILE), pd.read_parquet(small_run / FITS_FILE)
+    )
+
+    for name in COMBINED_FILES:
+        (output_dir / name).unlink()
+    main(["combine", "--run-dir", str(output_dir)])
+    assert all((output_dir / name).exists() for name in COMBINED_FILES)
+
+    with pytest.raises(FileNotFoundError, match="output directory"):
+        main(["combine", "--run-dir", str(output_dir / chunk_files.CHUNK_DIR)])
+
+
+def test_combine_refuses_incomplete_run(small_run, tmp_path):
+    output_dir = copy_run(small_run, tmp_path)
+    chunk_files.remove_chunk(output_dir, 2)
+    with pytest.raises(RuntimeError, match="not complete"):
+        main(["combine", "--run-dir", str(output_dir)])
+
+
+def test_overwrite_reruns_complete_chunks(small_run, base_config, tmp_path):
+    output_dir = copy_run(small_run, tmp_path)
+    before = read_yaml(chunk_files.summary_path(output_dir, 0))
+    untouched = chunk_files.summary_path(output_dir, 1).read_text()
+
+    assert run(config_in(base_config, output_dir), chunks="0", n_workers=1, overwrite=True) == {}
+    after = read_yaml(chunk_files.summary_path(output_dir, 0))
+    assert after["finished_utc"] != before["finished_utc"] or after["pid"] != before["pid"]
+    assert chunk_files.summary_path(output_dir, 1).read_text() == untouched
+    assert same_chunk_files(small_run, output_dir, 0)  # Same config, so the same objects.
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(output_dir / FITS_FILE), pd.read_parquet(small_run / FITS_FILE)
+    )
+
+
+def test_overwrite_with_changed_config(small_run, base_config, tmp_path):
+    output_dir = copy_run(small_run, tmp_path)
+    config = config_in(base_config, output_dir)
+    config["cosmology"]["params"]["w0"] = -1.0
+
+    # Overwriting only some chunks would mix the two configs, so it is refused.
+    with pytest.raises(ValueError, match="different config"):
+        run(config, chunks="0", n_workers=1, overwrite=True)
+
+    config["simulation"]["n_sim"] = CHUNK_SIZE  # One chunk, to keep the test quick.
+    assert run(config, n_workers=1, overwrite=True) == {}
+    plan = read_yaml(output_dir / PLAN_FILE)
+    assert plan["config"]["cosmology"]["params"]["w0"] == -1.0
+    assert plan["derived"]["n_chunks"] == 1
+    assert not chunk_files.summary_path(output_dir, 1).exists()  # The old run's chunks.
+    assert read_yaml(output_dir / RUN_INFO_FILE)["derived"]["n_sim"] == CHUNK_SIZE

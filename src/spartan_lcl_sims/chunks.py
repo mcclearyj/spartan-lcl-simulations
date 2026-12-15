@@ -91,3 +91,21 @@ def lightcurves_path(output_dir, chunk):
 
 def is_complete(output_dir, chunk):
     return summary_path(output_dir, chunk).exists()
+
+
+def remove_chunk(output_dir, chunk):
+    """Delete a chunk's files, summary first, so the chunk is marked incomplete while the
+    rest are deleted."""
+    for path in [summary_path, fits_path, lightcurves_path]:
+        path(output_dir, chunk).unlink(missing_ok=True)
+
+
+def remove_all_chunks(output_dir):
+    """Delete every chunk file of the run in output_dir (and leftover temporary files), but
+    nothing else in its chunks directory."""
+    chunk_dir = Path(output_dir) / CHUNK_DIR
+    if not chunk_dir.is_dir():
+        return
+    for pattern in ["chunk_*.yaml", "fits_*.parquet", "lightcurves_*.parquet", ".*.tmp"]:
+        for path in chunk_dir.glob(pattern):
+            path.unlink()

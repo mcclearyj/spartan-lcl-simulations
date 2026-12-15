@@ -2,10 +2,9 @@
 
 Writes, in the run's output directory:
 
-- fits.parquet: every fitted object of every chunk, ordered by id.
-- selected_fits.parquet: the blind catalog of the objects passing the quality cuts.
-- sim_config.npz: the settings in the format the notebook used to write.
-- run_info.yaml: the plan (config and derived numbers), the totals, and the timings and
+- lc_fits.parquet: every fitted object of every chunk, ordered by id.
+- selected_lc_fits.parquet: the blind catalog of the objects passing the quality cuts.
+- run_summary.yaml: the plan (config and derived numbers), the totals, and the timings and
   memory use of the chunks.
 
 The light curves (if saved) stay in their per-chunk files, chunks/lightcurves_*.parquet.
@@ -18,7 +17,6 @@ import numpy as np
 import pandas as pd
 
 from spartan_lcl_sims import chunks as chunk_files
-from spartan_lcl_sims.config import build_cosmology
 from spartan_lcl_sims.fit import build_selected_catalog
 from spartan_lcl_sims.utils import read_yaml, utc_now, write_parquet, write_yaml
 
@@ -30,24 +28,66 @@ RUN_INFO_FILE = "run_summary.yaml"
 FITS_FILE = "lc_fits.parquet"
 SELECTED_FILE = "selected_lc_fits.parquet"
 
-def combine(output_dir, driver=None):
+# The combined outputs, which are out of date as soon as any chunk is (re)run.
+COMBINED_FILES = [FITS_FILE, SELECTED_FILE, RUN_INFO_FILE]
+
+# The config sections that determine the simulated objects.
+SCIENCE_SECTIONS = ["opsim", "cosmology", "population", "simulation"]
+
+
+def read_plan(output_dir):
+    """Read the run plan in output_dir, with a clear error if there is none."""
+    path = Path(output_dir) / PLAN_FILE
+    if not path.exists():
+        raise FileNotFoundError(
+            f"There is no {PLAN_FILE} in {output_dir}. Give the run's output directory "
+            f"(output.dir in its config: the directory that holds {chunk_files.CHUNK_DIR}/)."
+        )
+    return read_yaml(path)
+
+
+def changed_sections(config_a, config_b):
+    """The SCIENCE_SECTIONS whose values differ between two configs."""
+    return [name for name in SCIENCE_SECTIONS if config_a.get(name) != config_b.get(name)]
+
+
+def remove_combined(output_dir):
+    """Delete the combined outputs (which a rerun of any chunk makes out of date)."""
+    for name in COMBINED_FILES:
+        (Path(output_dir) / name).unlink(missing_ok=True)
+
+
+def combine(output_dir, driver=None, config=None):
     """Combine every chunk of the run in output_dir. Every chunk must be complete.
+
+    The run is combined as recorded in its run plan.
 
     Parameters
     ----------
     output_dir : str or Path
         The run's output directory.
     driver : dict, optional
-        Information about the run command that ran the chunks, recorded in run_info.yaml.
+        Information about the command that ran the chunks, recorded in run_summary.yaml.
+    config : dict, optional
+        The config the caller expects the run to have. A warning is logged if the run's
+        plan differs from it.
 
     Returns
     -------
     run_info : dict
-        What was written to run_info.yaml.
+        What was written to run_summary.yaml.
     """
     output_dir = Path(output_dir)
-    plan = read_yaml(output_dir / PLAN_FILE)
-    config, n_chunks = plan["config"], plan["derived"]["n_chunks"]
+    plan = read_plan(output_dir)
+    config_used, n_chunks = plan["config"], plan["derived"]["n_chunks"]
+    if config is not None and changed_sections(config_used, config):
+        logger.warning(
+            "The run in %s was made with different settings (%s) than the given config; "
+            "combining it as recorded in its %s.",
+            output_dir,
+            ", ".join(changed_sections(config_used, config)),
+            PLAN_FILE,
+        )
 
     missing = [c for c in range(n_chunks) if not chunk_files.is_complete(output_dir, c)]
     if missing:
@@ -65,8 +105,6 @@ def combine(output_dir, driver=None):
     write_parquet(output_dir / FITS_FILE, fits)
     write_parquet(output_dir / SELECTED_FILE, selected)
 
-    cosmology = build_cosmology(config["cosmology"])
-
     def total(key):
         return int(sum(s[key] for s in summaries))
 
@@ -78,7 +116,7 @@ def combine(output_dir, driver=None):
     n_fit = total("n_fit")
 
     run_info = {
-        "config": config,
+        "config": config_used,
         "derived": plan["derived"]
         | {
             "n_observed": total("n_observed"),
