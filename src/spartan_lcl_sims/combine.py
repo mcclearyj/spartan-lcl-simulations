@@ -136,7 +136,7 @@ def combine(output_dir, driver=None, config=None):
     }
     write_yaml(output_dir / RUN_INFO_FILE, run_info)
     logger.info(
-        "Combined %d chunks: %d objects, %d observed, %d fit, %d pass the Mitra et al. (2026) cuts.",
+        "Combined %d chunks: %d objects, %d observed, %d fit, %d pass the quality cuts.",
         n_chunks,
         plan["derived"]["n_sim"],
         run_info["derived"]["n_observed"],

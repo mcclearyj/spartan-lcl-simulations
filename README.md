@@ -79,7 +79,7 @@ When every chunk is complete, `run` combines them (`simulate` does not). The out
 - `run_plan.yaml` — The config and the numbers derived from it (footprint area, expected number of SNe Ia, scale factor, chunks). Written before any chunk runs.
 - `chunks/` — Each chunk's `fits_NNNNN.parquet`, `lightcurves_NNNNN.parquet` (only if `output.save_lightcurves` is true), and `chunk_NNNNN.yaml` summary, which is written last and marks the chunk as complete.
 - `lc_fits.parquet` — Every fitted object, with its truth values, fit results and covariance, and quality cut flags. Objects are identified by `id`, which matches the light curve files.
-- `selected_lc_fits.parquet` — The objects passing the Mitra et al. (2026) cuts, without truth or truth-derived columns (for blind analyses).
+- `selected_lc_fits.parquet` — The objects passing the quality cuts (the Mitra et al. (2026) cuts plus a light curve coverage cut: a point before +5 rest-frame days from the fitted peak), without truth or truth-derived columns (for blind analyses).
 - `run_summary.yaml` — The plan, the totals, the core-seconds of each stage and the time per fit, peak memory, and package versions.
 
 **Resuming:** rerunning the same command skips the chunks that are already complete, so an interrupted run only redoes the missing chunks. Rerunning any chunk deletes the combined outputs, which are then out of date until the next `combine`.

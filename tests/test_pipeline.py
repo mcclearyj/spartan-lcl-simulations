@@ -87,7 +87,7 @@ def test_ids_and_totals(small_run):
 def test_selected_catalog_is_blind(small_run):
     fits = pd.read_parquet(small_run / FITS_FILE)
     selected = pd.read_parquet(small_run / SELECTED_FILE)
-    assert len(selected) == fits["passes_mitra_cuts"].sum()
+    assert len(selected) == fits["passes_quality_cuts"].sum()
     assert not [c for c in selected if c.startswith(("true_", "passes_"))]
     assert not set(TRUTH_DERIVED_COLS) & set(selected)
 

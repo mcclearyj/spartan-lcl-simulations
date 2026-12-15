@@ -82,7 +82,8 @@ def build_fit_catalog(fit_rows, lightcurves, alpha, beta, M0):
 
 
 def build_selected_catalog(fit_results):
-    """The objects passing the Mitra et al. (2026) cuts, holding only what an observer
+    """The objects passing the quality cuts (passes_quality_cuts: the Mitra et al. (2026)
+    cuts plus the light curve coverage cut), holding only what an observer
     would know: suitable for sharing in a BLIND run.
 
     Drops the injected true values (true_*), the columns computed with the true alpha, beta,
@@ -92,6 +93,6 @@ def build_selected_catalog(fit_results):
     """
     if fit_results.empty:
         return fit_results
-    good_fits = fit_results[fit_results["passes_mitra_cuts"]]
+    good_fits = fit_results[fit_results["passes_quality_cuts"]]
     drop = [c for c in good_fits if c.startswith(("true_", "passes_"))] + TRUTH_DERIVED_COLS
     return good_fits.drop(columns=drop)
