@@ -52,7 +52,7 @@ def compute_population(survey, cosmology, population_config, simulation_config):
     -------
     population : Population
     """
-    moc = survey.obs_table.build_moc(max_depth=simulation_config["moc_depth"])
+    moc = survey.footprint_table.build_moc(max_depth=simulation_config["moc_depth"])
     area_deg2 = moc.sky_fraction * FULL_SKY_DEG2
     solid_angle = area_deg2 * (np.pi / 180.0) ** 2
 
@@ -97,7 +97,7 @@ def build_source(survey, cosmology, population, population_config, simulation_co
 
     # Positions are sampled uniformly from the survey footprint.
     coverage_sampler = ApproximateMOCSampler.from_obstable(
-        survey.obs_table, depth=simulation_config["moc_depth"]
+        survey.footprint_table, depth=simulation_config["moc_depth"]
     )
 
     # The distance modulus, from the same cosmology as the rates.

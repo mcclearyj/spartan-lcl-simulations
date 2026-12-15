@@ -84,6 +84,7 @@ def plan_record(context):
         "config": context.config,
         "derived": {
             "n_visits": len(context.survey.obs_table),
+            "n_footprint_visits": len(context.survey.footprint_table),
             "t_start": float(context.survey.t_start),
             "t_end": float(context.survey.t_end),
             "area_deg2": float(population.area_deg2),

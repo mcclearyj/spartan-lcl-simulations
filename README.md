@@ -12,7 +12,7 @@ spartan-lcl-simulations/
 ├── configs/                  # Run configurations (dr1_w0wa.yaml, dr1_lcdm.yaml)
 ├── src/spartan_lcl_sims/     # The spartan_lcl_sims package: DR1-like simulation & SALT fitting pipeline
 │   ├── config.py             # Loads a run config and builds the astropy cosmology
-│   ├── survey.py             # OpSim query → SurveyInfo, footprint area, t0 window
+│   ├── survey.py             # OpSim queries → observing visits, footprint visits, SurveyInfo
 │   ├── model.py              # the rate-normalized SN Ia population and SncosmoWrapperModel
 │   ├── simulate.py           # simulate one chunk → lightcurves parquet
 │   ├── salt_fitting.py       # SALT light-curve fitting & quality cuts definitions

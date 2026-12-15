@@ -14,11 +14,19 @@ output:
 opsim:
   file: opsim_files/baseline_v5.3.7_10yrs.db
   survey_days: 365.25  # Length of the survey window (the first year).
-  # The visits to keep, as an SQL WHERE condition on the OpSim observations table.
-  # lowdust is the extragalactic WFD region; DD and ToO visits are excluded.
-  wfd_where: >-
+  # Two SQL WHERE conditions on the OpSim observations table, each applied to the visits
+  # in the survey window.
+  # footprint_where: the visits whose fields make up the footprint, where the SNe are
+  # placed. lowdust is the extragalactic WFD region; DD and ToO visits are excluded.
+  footprint_where: >-
     target_name LIKE '%lowdust%'
     AND scheduler_note NOT LIKE 'DD%'
+    AND scheduler_note NOT LIKE 'ToO%'
+  # visits_where: the visits that observe the SNe. Do not select on target_name here: the
+  # region tag belongs to the whole pointing, so a visit tagged with a neighboring region
+  # (e.g. dusty_plane) can still cover SNe inside the footprint.
+  visits_where: >-
+    scheduler_note NOT LIKE 'DD%'
     AND scheduler_note NOT LIKE 'ToO%'
 
 # The cosmology used for the rates, the redshift distribution, and the distance moduli.
