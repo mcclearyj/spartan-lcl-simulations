@@ -1,11 +1,16 @@
 #!/bin/bash
 # Run one spartan-lcl-sims simulation on the shared QOS of Perlmutter's CPU nodes. The driver
-# loads the survey once, runs every chunk in a pool of one worker per physical core, and
+# loads the survey once, runs every chunk in a pool of one worker per Slurm CPU, and
 # combines the chunks into the run's catalogs.
 #
 # The default, -c 128, is half a node, the most the shared QOS allows: 128 Slurm CPUs
-# (hyperthreads), which are 64 physical cores and so 64 workers. Shared jobs are charged for
-# the physical cores they are given, so give a small run only the cores its chunks can use.
+# (hyperthreads), which are 64 physical cores running 128 workers, two per core. On
+# Perlmutter two workers per core finished a full run about 12% sooner than one. Shared jobs
+# are charged for the fraction of the node they are given, so give a small run only the CPUs
+# its chunks can use: each chunk keeps one worker, and so one Slurm CPU, busy.
+#
+# The script passes --workers $SLURM_CPUS_PER_TASK before your options, so a --workers of
+# your own overrides it (e.g. --workers auto for one worker per physical core).
 #
 # Submit from the repository root, since the configs' relative paths (e.g. the OpSim file)
 # are relative to the directory the job runs in:
@@ -14,15 +19,15 @@
 #
 # Examples (options given to sbatch override the #SBATCH lines below):
 #
-#   # A quick test: 50000 objects are 10 chunks, so 10 physical cores (-c 20).
-#   sbatch -c 20 -t 00:15:00 hpc/job_run.sh configs/dr1_lcdm.yaml \
+#   # A quick test: 50000 objects are 10 chunks, so 10 workers (-c 10, 5 physical cores).
+#   sbatch -c 10 -t 00:15:00 hpc/job_run.sh configs/dr1_lcdm.yaml \
 #       --n-sim 50000 --output-dir $SCRATCH/spartan/lcdm_50k
 #
 #   # The full population, with the log next to the outputs.
 #   sbatch --output=$SCRATCH/spartan/%x_%j.log hpc/job_run.sh configs/dr1_lcdm.yaml \
 #       --n-sim full --output-dir $SCRATCH/spartan/dr1_lcdm_full
 #
-#   # A whole node (128 workers) instead: sbatch -q regular -c 256 hpc/job_run.sh ...
+#   # A whole node (256 workers) instead: sbatch -q regular -c 256 hpc/job_run.sh ...
 #
 # The conda environment is $SPARTAN_ENV, a name or a path (default: spartan-lcl), e.g.
 #
@@ -72,8 +77,14 @@ if ! conda activate "$env"; then
 fi
 stamp "Activated $CONDA_PREFIX"
 
-stamp "Running: spartan-lcl-sims run --config $config $*"
-spartan-lcl-sims run --config "$config" "$@"
+# One worker per Slurm CPU. Options given after the config come later, so they override this.
+workers=()
+if [[ -n ${SLURM_CPUS_PER_TASK:-} ]]; then
+    workers=(--workers "$SLURM_CPUS_PER_TASK")
+fi
+
+stamp "Running: spartan-lcl-sims run --config $config ${workers[*]} $*"
+spartan-lcl-sims run --config "$config" "${workers[@]}" "$@"
 status=$?
 stamp "Finished with exit status $status"
 exit $status

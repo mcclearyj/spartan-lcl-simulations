@@ -115,23 +115,23 @@ This needs the same OpSim (pass `opsim_file=` if it has moved) and package versi
 
 ## Running on NERSC (Perlmutter)
 
-`hpc/job_run.sh` runs `spartan-lcl-sims run` on the shared QOS: the driver loads the survey once and runs the chunks with one worker per physical core, then combines them. Shared jobs are charged only for the physical cores they are given (2 Slurm CPUs per core), up to half a node; a run's chunks can use at most one core each. Submit it from the repository root, since the config's relative paths (such as `opsim.file`) are relative to the directory the job runs in. Any options after the config are passed to `spartan-lcl-sims run`:
+`hpc/job_run.sh` runs `spartan-lcl-sims run` on the shared QOS: the driver loads the survey once and runs the chunks with one worker per Slurm CPU (two per physical core, which finished a full run about 12% sooner on Perlmutter than one per core), then combines them. Shared jobs are charged for the fraction of the node they are given, up to half a node; each chunk keeps at most one Slurm CPU busy. The script passes `--workers $SLURM_CPUS_PER_TASK` ahead of your options, so a `--workers` of your own (e.g. `--workers auto`, one per physical core) overrides it. Submit it from the repository root, since the config's relative paths (such as `opsim.file`) are relative to the directory the job runs in. Any options after the config are passed to `spartan-lcl-sims run`:
 
 ```bash
 # A quick test (options given to sbatch override the script's #SBATCH lines).
-# 50000 objects are 10 chunks, so 10 physical cores (-c 20).
-sbatch -c 20 -t 00:15:00 hpc/job_run.sh configs/dr1_lcdm.yaml \
+# 50000 objects are 10 chunks, so 10 workers (-c 10, 5 physical cores).
+sbatch -c 10 -t 00:15:00 hpc/job_run.sh configs/dr1_lcdm.yaml \
     --n-sim 50000 --output-dir $SCRATCH/spartan/lcdm_50k
 
 # The full population, with the log next to the outputs.
 sbatch --output=$SCRATCH/spartan/%x_%j.log hpc/job_run.sh configs/dr1_lcdm.yaml \
     --n-sim full --output-dir $SCRATCH/spartan/dr1_lcdm_full
 
-# A whole node (128 workers) instead of half of one.
+# A whole node (256 workers) instead of half of one.
 sbatch -q regular -c 256 hpc/job_run.sh ...
 ```
 
-- **Defaults:** account `m1727`, QOS `shared`, `-c 128` (half a node: 64 physical cores, so 64 workers), one hour, and a log `spartan-lcl_<jobid>.log` in the directory the job was submitted from.
+- **Defaults:** account `m1727`, QOS `shared`, `-c 128` (half a node: 64 physical cores running 128 workers), one hour, and a log `spartan-lcl_<jobid>.log` in the directory the job was submitted from.
 - **Environment:** the job activates the conda environment `$SPARTAN_ENV` (a name or a path; default `spartan-lcl`), e.g. `SPARTAN_ENV=/global/common/software/m1727/$USER/envs/spartan-lcl sbatch hpc/job_run.sh ...`. Python imports many small files, so an environment under `/global/common/software` starts faster than one in `$HOME`.
 - **Timing:** the log has a timestamp when the job starts, when the environment is active, and when the run finishes, around the run's own log lines.
 - **Failures:** if the job fails or runs out of time, submit the same command again: the complete chunks are skipped.
