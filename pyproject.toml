@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spartan-lcl-sims"
+version = "0.1.0"
+description = "LightCurveLynx simulations and SALT fits of a Rubin DR1-like SN Ia sample"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "lightcurvelynx>=0.8.2",  # >=0.8.2 for user-specified cosmologies (LCL PR #1090)
+    "sncosmo",
+    "iminuit",
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "astropy",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+spartan-lcl-sims = "spartan_lcl_sims.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
