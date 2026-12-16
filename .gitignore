@@ -230,6 +230,7 @@ __marimo__/
 *.ipynb
 !/jem-notebooks/jem-rubin_dp2.ipynb
 !/jem-notebooks/jem-rubin_dr1_snia_with_covmat.ipynb
+!/notebooks/dr1_diagnostics.ipynb
 
 # Other local files not to track
 /.vscode/

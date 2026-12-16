@@ -19,9 +19,11 @@ from spartan_lcl_sims.combine import (
     PLAN_FILE,
     RUN_INFO_FILE,
     SELECTED_FILE,
+    SIMULATED_FILE,
 )
 from spartan_lcl_sims.config import load_config
 from spartan_lcl_sims.fit import LIGHTCURVE_COLS, TRUTH_DERIVED_COLS
+from spartan_lcl_sims.regenerate import load_run, read_lightcurves, regenerate_lightcurves
 from spartan_lcl_sims.run import run, simulate_chunks
 from spartan_lcl_sims.utils import read_yaml
 
@@ -56,12 +58,13 @@ def small_run(base_config, tmp_path_factory):
 
 
 def test_outputs_written(small_run):
-    for name in [PLAN_FILE, RUN_INFO_FILE, FITS_FILE, SELECTED_FILE]:
+    for name in [PLAN_FILE, RUN_INFO_FILE, SIMULATED_FILE, FITS_FILE, SELECTED_FILE]:
         assert (small_run / name).exists(), name
     for chunk in range(N_CHUNKS):
         assert chunk_files.is_complete(small_run, chunk)
         assert chunk_files.fits_path(small_run, chunk).exists()
         assert chunk_files.lightcurves_path(small_run, chunk).exists()
+        assert chunk_files.simulated_path(small_run, chunk).exists()
     assert not list(small_run.rglob(".*.tmp"))
 
 
@@ -85,6 +88,43 @@ def test_ids_and_totals(small_run):
     assert run_info["derived"]["n_chunks"] == N_CHUNKS
 
 
+def test_simulated_catalog(small_run):
+    """The per-object table has every simulated object, with the light curves' values."""
+    lightcurves = pd.concat(
+        [pd.read_parquet(chunk_files.lightcurves_path(small_run, c)) for c in range(N_CHUNKS)],
+        ignore_index=True,
+    )
+    simulated = pd.read_parquet(small_run / SIMULATED_FILE)
+    np.testing.assert_array_equal(simulated["id"], np.arange(N_SIM))
+    assert list(simulated) == list(LIGHTCURVE_COLS.values()) + ["nobs"]
+    for lightcurve_col, simulated_col in (LIGHTCURVE_COLS | {"nobs": "nobs"}).items():
+        np.testing.assert_array_equal(
+            simulated[simulated_col].to_numpy(), lightcurves[lightcurve_col].to_numpy()
+        )
+    run_info = read_yaml(small_run / RUN_INFO_FILE)
+    assert run_info["derived"]["n_observed"] == (simulated["nobs"] > 0).sum()
+
+
+def test_regenerate_lightcurves(small_run, tmp_path):
+    """Regenerating a chunk from the run plan gives the light curves the run saved."""
+    context = load_run(small_run)
+    regenerated = tmp_path / "lightcurves.parquet"
+    regenerate_lightcurves(context, 1).to_parquet(regenerated)
+    saved = pq.read_table(chunk_files.lightcurves_path(small_run, 1))
+    assert pq.read_table(regenerated).equals(saved, check_metadata=False)
+
+    # Two chunks at once.
+    assert len(regenerate_lightcurves(context, [0, 2])) == 2 * CHUNK_SIZE
+
+    # read_lightcurves regenerates a chunk whose light curves were not saved.
+    run_dir = copy_run(small_run, tmp_path)
+    chunk_files.lightcurves_path(run_dir, 1).unlink()
+    with pytest.raises(ValueError, match="did not save"):
+        read_lightcurves(run_dir, 1)
+    read_lightcurves(run_dir, 1, context=context).to_parquet(regenerated)
+    assert pq.read_table(regenerated).equals(saved, check_metadata=False)
+
+
 def test_selected_catalog_is_blind(small_run):
     fits = pd.read_parquet(small_run / FITS_FILE)
     selected = pd.read_parquet(small_run / SELECTED_FILE)
@@ -94,7 +134,7 @@ def test_selected_catalog_is_blind(small_run):
 
 
 def same_chunk_files(dir_a, dir_b, chunk):
-    for path in [chunk_files.fits_path, chunk_files.lightcurves_path]:
+    for path in [chunk_files.fits_path, chunk_files.lightcurves_path, chunk_files.simulated_path]:
         a, b = pq.read_table(path(dir_a, chunk)), pq.read_table(path(dir_b, chunk))
         if not a.equals(b, check_metadata=False):
             return False
@@ -179,6 +219,18 @@ def test_combine_from_config_or_run_dir(small_run, base_config, tmp_path):
 
     with pytest.raises(FileNotFoundError, match="output directory"):
         main(["combine", "--run-dir", str(output_dir / chunk_files.CHUNK_DIR)])
+
+
+def test_combine_without_simulated_tables(small_run, tmp_path):
+    """A run whose chunks predate the per-object tables still combines, without that file."""
+    output_dir = copy_run(small_run, tmp_path)
+    chunk_files.simulated_path(output_dir, 1).unlink()
+    for name in COMBINED_FILES:
+        (output_dir / name).unlink()
+    main(["combine", "--run-dir", str(output_dir)])
+    assert not (output_dir / SIMULATED_FILE).exists()
+    for name in [FITS_FILE, SELECTED_FILE, RUN_INFO_FILE]:
+        assert (output_dir / name).exists()
 
 
 def test_combine_refuses_incomplete_run(small_run, tmp_path):

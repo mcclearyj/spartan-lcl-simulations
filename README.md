@@ -20,12 +20,15 @@ spartan-lcl-simulations/
 │   ├── chunks.py             # split a run into chunks: object ids, random streams, file names
 │   ├── run.py                # the driver: load the survey once, run chunks in a worker pool
 │   ├── combine.py            # merge chunks into the run's catalogs and run_summary.yaml
+│   ├── regenerate.py         # rebuild a finished run's light curves from its plan
 │   ├── utils.py              # atomic file writes, memory use, package versions
 │   └── cli.py                # Command-line interface for pipeline. 
 ├── hpc/                      # HPC run scripts
 │   └── job_run.sh            # Slurm job: one node runs every chunk of a run, then combines them
 ├── sims/                     # Simulation outputs: Parquet light curves and SALT fit results
 ├── tests/                    # End-to-end test with a tiny N (`pytest tests`)
+├── notebooks/
+│   └── dr1_diagnostics.ipynb # Plots and checks of a finished run
 ├── jem-notebooks/            # Notebooks for testing out production code before adding to package
 │   ├── jem-rubin_dr1_snia_with_covmat.ipynb # Rubin DR1 SN Ia simulation and SALT fitting; the main one of interest.
 │   └── jem-rubin_dp2.ipynb   # Scratch simulation using the DP2 visit/detector table.
@@ -77,7 +80,8 @@ A run simulates `simulation.n_sim` objects (an integer, or `full` for the expect
 When every chunk is complete, `run` combines them (`simulate` does not). The output directory (`output.dir`) then holds:
 
 - `run_plan.yaml` — The config and the numbers derived from it (footprint area, expected number of SNe Ia, scale factor, chunks). Written before any chunk runs.
-- `chunks/` — Each chunk's `fits_NNNNN.parquet`, `lightcurves_NNNNN.parquet` (only if `output.save_lightcurves` is true), and `chunk_NNNNN.yaml` summary, which is written last and marks the chunk as complete.
+- `chunks/` — Each chunk's `simulated_lightcurves_NNNNN.parquet`, `fits_NNNNN.parquet`, `lightcurves_NNNNN.parquet` (only if `output.save_lightcurves` is true), and `chunk_NNNNN.yaml` summary, which is written last and marks the chunk as complete.
+- `simulated_lightcurves.parquet` — Every simulated object, observed or not, without its light curve: `id`, position, redshift, true parameters, and number of observations (`nobs`). For redshift distributions and selection efficiencies.
 - `lc_fits.parquet` — Every fitted object, with its truth values, fit results and covariance, and quality cut flags. Objects are identified by `id`, which matches the light curve files.
 - `selected_lc_fits.parquet` — The objects passing the quality cuts (the Mitra et al. (2026) cuts plus a light curve coverage cut: a point before +5 rest-frame days from the fitted peak), without truth or truth-derived columns (for blind analyses).
 - `run_summary.yaml` — The plan, the totals, the core-seconds of each stage and the time per fit, peak memory, and package versions.
@@ -93,6 +97,19 @@ spartan-lcl-sims run --config configs/dr1_w0wa.yaml --n-sim 600 --chunk-size 200
 ```
 
 `--chunks 0-99` runs only some of the chunks (e.g. to split a run between nodes, one `simulate` per node, then one `combine`).
+
+**Light curves:** saving them takes about 0.7 kB per object (roughly 2.3 GB for a full year-one run). A run that did not save them can regenerate any chunk's light curves exactly from its `run_plan.yaml`, since each chunk's random numbers depend only on the config and the chunk number:
+
+```python
+from spartan_lcl_sims.regenerate import load_run, regenerate_lightcurves
+
+context = load_run("sims/dr1_w0wa")              # loads the survey: about a minute
+lightcurves = regenerate_lightcurves(context, chunk=0)
+```
+
+This needs the same OpSim (pass `opsim_file=` if it has moved) and package versions as the run.
+
+**Diagnostics:** `notebooks/dr1_diagnostics.ipynb` reads a finished run (set `RUN_DIR` at its top) and plots the redshift distribution at each selection stage, the effect of each quality cut, example light curves with their fits, and the fit residuals and pulls.
 
 `combine` finds the run from its config (`output.dir`, or `--output-dir` if the run was written elsewhere), or from `--run-dir /path/to/output_dir`. It combines the run as recorded in its `run_plan.yaml`, and refuses if any chunk is not complete.
 

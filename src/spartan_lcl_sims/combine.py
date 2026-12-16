@@ -2,6 +2,8 @@
 
 Writes, in the run's output directory:
 
+- simulated_lightcurves.parquet: every simulated object, observed or not, without its light
+  curve: id, position, redshift, true parameters, and number of observations (nobs).
 - lc_fits.parquet: every fitted object of every chunk, ordered by id.
 - selected_lc_fits.parquet: the blind catalog of the objects passing the quality cuts.
 - run_summary.yaml: the plan (config and derived numbers), the totals, and the timings and
@@ -25,11 +27,12 @@ logger = logging.getLogger(__name__)
 # The run's plan, written before any chunk runs: the config and the numbers derived from it.
 PLAN_FILE = "run_plan.yaml"
 RUN_INFO_FILE = "run_summary.yaml"
+SIMULATED_FILE = "simulated_lightcurves.parquet"
 FITS_FILE = "lc_fits.parquet"
 SELECTED_FILE = "selected_lc_fits.parquet"
 
 # The combined outputs, which are out of date as soon as any chunk is (re)run.
-COMBINED_FILES = [FITS_FILE, SELECTED_FILE, RUN_INFO_FILE]
+COMBINED_FILES = [SIMULATED_FILE, FITS_FILE, SELECTED_FILE, RUN_INFO_FILE]
 
 # The config sections that determine the simulated objects.
 SCIENCE_SECTIONS = ["opsim", "cosmology", "population", "simulation"]
@@ -55,6 +58,28 @@ def remove_combined(output_dir):
     """Delete the combined outputs (which a rerun of any chunk makes out of date)."""
     for name in COMBINED_FILES:
         (Path(output_dir) / name).unlink(missing_ok=True)
+
+
+def combine_simulated(output_dir, n_chunks):
+    """Concatenate the chunks' per-object tables into SIMULATED_FILE.
+
+    Chunks run before these tables were written do not have one; the file is then skipped
+    with a warning, rather than refusing to combine the rest of the run.
+    """
+    paths = [chunk_files.simulated_path(output_dir, c) for c in range(n_chunks)]
+    missing = [c for c, path in enumerate(paths) if not path.exists()]
+    if missing:
+        logger.warning(
+            "%d of %d chunks have no per-object table (e.g. %s; they were run by an older "
+            "version), so %s is not written. Rerun them with --overwrite to make it.",
+            len(missing),
+            n_chunks,
+            missing[:10],
+            SIMULATED_FILE,
+        )
+        return
+    simulated = pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
+    write_parquet(Path(output_dir) / SIMULATED_FILE, simulated)
 
 
 def combine(output_dir, driver=None, config=None):
@@ -104,6 +129,7 @@ def combine(output_dir, driver=None, config=None):
 
     write_parquet(output_dir / FITS_FILE, fits)
     write_parquet(output_dir / SELECTED_FILE, selected)
+    combine_simulated(output_dir, n_chunks)
 
     def total(key):
         return int(sum(s[key] for s in summaries))

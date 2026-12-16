@@ -28,7 +28,12 @@ from spartan_lcl_sims.combine import (
     remove_combined,
 )
 from spartan_lcl_sims.config import build_cosmology
-from spartan_lcl_sims.fit import build_fit_catalog, build_selected_catalog, fit_lightcurves
+from spartan_lcl_sims.fit import (
+    build_fit_catalog,
+    build_selected_catalog,
+    build_simulated_catalog,
+    fit_lightcurves,
+)
 from spartan_lcl_sims.model import Population, build_source, compute_population
 from spartan_lcl_sims.simulate import simulate
 from spartan_lcl_sims.survey import Survey, load_survey
@@ -162,6 +167,30 @@ def resolve_n_workers(n_workers):
     return n_workers
 
 
+def simulate_chunk(context, chunk, progress_bar=False):
+    """Simulate one chunk's objects.
+
+    The random numbers come from the chunk's own stream, so the result depends only on the
+    run's config and the chunk number: simulating a chunk again (see regenerate.py) gives the
+    same light curves, with the same package versions and OpSim.
+
+    Returns
+    -------
+    lightcurves : nested_pandas.NestedFrame
+        One row per object of the chunk, from simulate.simulate().
+    """
+    id_start, id_stop = context.plan.id_range(chunk)
+    return simulate(
+        context.source,
+        id_stop - id_start,
+        context.survey,
+        context.config["simulation"],
+        rng=context.plan.rng(chunk),
+        id_start=id_start,
+        progress_bar=progress_bar,
+    )
+
+
 def run_chunk(context, chunk, output_dir, progress_bar=False):
     """Simulate and fit one chunk, and write its files. The summary file is written last.
 
@@ -176,18 +205,13 @@ def run_chunk(context, chunk, output_dir, progress_bar=False):
     seconds = {}
 
     start = time.perf_counter()
-    lightcurves = simulate(
-        context.source,
-        id_stop - id_start,
-        context.survey,
-        simulation_config,
-        rng=plan.rng(chunk),
-        id_start=id_start,
-        progress_bar=progress_bar,
-    )
+    lightcurves = simulate_chunk(context, chunk, progress_bar=progress_bar)
     seconds["simulate"] = time.perf_counter() - start
 
     start = time.perf_counter()
+    write_parquet(
+        chunk_files.simulated_path(output_dir, chunk), build_simulated_catalog(lightcurves)
+    )
     if config["output"]["save_lightcurves"]:
         write_atomically(chunk_files.lightcurves_path(output_dir, chunk), lightcurves.to_parquet)
     seconds["write light curves"] = time.perf_counter() - start

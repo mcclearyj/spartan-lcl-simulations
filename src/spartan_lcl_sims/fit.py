@@ -28,6 +28,20 @@ LIGHTCURVE_COLS = {
 TRUTH_DERIVED_COLS = ["fit_mu", "var_mu_fit", "err_mu_fit"]
 
 
+def build_simulated_catalog(lightcurves):
+    """One row per simulated object, observed or not, without its light curve: the
+    LIGHTCURVE_COLS (id, position, redshift, and true parameters) and its number of
+    observations, nobs.
+
+    Returns
+    -------
+    simulated : pandas.DataFrame
+    """
+    columns = list(LIGHTCURVE_COLS) + ["nobs"]
+    simulated = pd.DataFrame(lightcurves[columns]).rename(columns=LIGHTCURVE_COLS)
+    return simulated.reset_index(drop=True)
+
+
 def fit_lightcurves(lightcurves, passband_group, salt_model, alpha, beta):
     """Fit every observed object (nobs > 0) that passes the pre-selection, in this process.
 
@@ -71,7 +85,7 @@ def build_fit_catalog(fit_rows, lightcurves, alpha, beta, M0):
     """
     if not fit_rows:
         return pd.DataFrame()
-    truth = pd.DataFrame(lightcurves[list(LIGHTCURVE_COLS)]).rename(columns=LIGHTCURVE_COLS)
+    truth = build_simulated_catalog(lightcurves).drop(columns="nobs")
     fit_results = truth.merge(pd.DataFrame(fit_rows), on="id", validate="one_to_one")
     fit_results = salt_fitting.apply_quality_cuts(fit_results)
 

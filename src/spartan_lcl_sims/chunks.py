@@ -89,6 +89,11 @@ def lightcurves_path(output_dir, chunk):
     return chunk_path(output_dir, "lightcurves", chunk, ".parquet")
 
 
+def simulated_path(output_dir, chunk):
+    """The chunk's per-object table: every simulated object, without its light curve."""
+    return chunk_path(output_dir, "simulated_lightcurves", chunk, ".parquet")
+
+
 def is_complete(output_dir, chunk):
     return summary_path(output_dir, chunk).exists()
 
@@ -96,7 +101,7 @@ def is_complete(output_dir, chunk):
 def remove_chunk(output_dir, chunk):
     """Delete a chunk's files, summary first, so the chunk is marked incomplete while the
     rest are deleted."""
-    for path in [summary_path, fits_path, lightcurves_path]:
+    for path in [summary_path, fits_path, lightcurves_path, simulated_path]:
         path(output_dir, chunk).unlink(missing_ok=True)
 
 
@@ -106,6 +111,13 @@ def remove_all_chunks(output_dir):
     chunk_dir = Path(output_dir) / CHUNK_DIR
     if not chunk_dir.is_dir():
         return
-    for pattern in ["chunk_*.yaml", "fits_*.parquet", "lightcurves_*.parquet", ".*.tmp"]:
+    patterns = [
+        "chunk_*.yaml",
+        "fits_*.parquet",
+        "lightcurves_*.parquet",
+        "simulated_lightcurves_*.parquet",
+        ".*.tmp",
+    ]
+    for pattern in patterns:
         for path in chunk_dir.glob(pattern):
             path.unlink()
