@@ -9,6 +9,7 @@ Formerly jem-notebooks/salt_fitting_with_covmat.py.
 import numpy as np
 import sncosmo
 from astropy.table import Table
+from scipy.stats import chi2
 
 from lightcurvelynx.astro_utils.passbands import PassbandGroup
 
@@ -36,6 +37,10 @@ REST_WAVE_RANGE = (2800.0, 17000.0)
 # Pre-fit selection (Mitra et al. 2026 cut 1): at least MIN_BANDS bands with a point at S/N > MIN_SNR.
 MIN_BANDS = 3
 MIN_SNR = 4.0
+
+# Fit probability cut (Mitra et al. 2026 cut 6): the chi2 probability of the fit, from its chi2
+# and number of degrees of freedom, must exceed this.
+MIN_FIT_PROB = 0.05
 
 # Mapping from LightCurveLynx filter name to the registered sncosmo band name.
 BAND_NAMES = {}
@@ -235,6 +240,9 @@ def fit_one(lightcurve, redshift, model_name, alpha, beta):
     if start is None:
         return None
     model.set(**start)
+    # modelcov=True adds the SALT model uncertainty to the data covariance, so the chi2, the
+    # parameter errors (and the sigma_x1 and sigma_t0 cuts), and the covariance include it.
+    # sncosmo fits once without it, then refits with it until the parameters converge.
     try:
         result, fitted_model = sncosmo.fit_lc(
             data,
@@ -245,7 +253,7 @@ def fit_one(lightcurve, redshift, model_name, alpha, beta):
             guess_t0=False,
             guess_amplitude=False,
             warn=False,
-            modelcov=False,
+            modelcov=True,
         )
     except (RuntimeError, ValueError, sncosmo.fitting.DataQualityError):
         return None
@@ -289,8 +297,8 @@ def fit_one(lightcurve, redshift, model_name, alpha, beta):
                 float(cov[cov_index[p], cov_index[q]]) if row["covariance_available"] else np.nan
             )
     # Propagate the fitted (x0, x1, c) covariance into the Tripp mu variance.
-    # These are measurement-only errors; intrinsic magnitude scatter is added
-    # separately at the cosmological likelihood stage.
+    # These errors include the photometric noise and the SALT model uncertainty;
+    # intrinsic magnitude scatter is added separately at the cosmological likelihood stage.
     mu_var = np.nan
     x0 = float(fitted_model["x0"])
     if row["covariance_available"] and np.isfinite(x0) and x0 > 0:
@@ -320,6 +328,7 @@ QUALITY_CUTS = {
     "passes_c": "|c| < 0.3 (Mitra26 cut 3)",
     "passes_err_x1": "sigma_x1 < 1 (Mitra26 cut 4)",
     "passes_err_t0": "sigma_t0 < 2 days (Mitra26 cut 5)",
+    "passes_fit_prob": f"fit probability > {MIN_FIT_PROB:g} (Mitra26 cut 6)",
     "passes_redshift": "0.01 < z < 1.4 (Mitra26 cut 8, true redshift)",
     "passes_phase_cut": f"first point used in the fit before +{MAX_FIRST_PHASE:g} rest-frame "
         "days from the fitted t0 (Pantheon+)"
@@ -329,24 +338,27 @@ QUALITY_CUTS = {
 def apply_quality_cuts(fit_results):
     """Add columns flagging the objects that pass each light curve quality cut.
 
-    One boolean column is added per individual cut (the keys of MITRA_CUTS and
-    COVERAGE_CUTS), plus two columns combining them, and a reduced_chisq column for
-    diagnostics:
+    One boolean column is added per individual cut (the keys of QUALITY_CUTS), plus
+    passes_quality_cuts, the AND of them all, which is the selection of the selected catalog.
+    Also adds reduced_chisq (for diagnostics) and fit_prob, the chi2 probability of the fit.
 
-    passes_mitra_cuts: the Mitra et al. (2026) selection, the AND of the MITRA_CUTS columns.
-    Requires a converged fit with |x1| < 3
-    (cut 2), |c| < 0.3 (cut 3), sigma_x1 < 1 (cut 4), sigma_t0 < 2 days (cut 5), and
+    The Mitra et al. (2026) cuts: a converged fit with |x1| < 3 (cut 2), |c| < 0.3 (cut 3),
+    sigma_x1 < 1 (cut 4), sigma_t0 < 2 days (cut 5), fit probability > 0.05 (cut 6), and
     0.01 < z < 1.4 (cut 8, applied to the true redshift). Cut 9 is applied when choosing the
     bands to fit in prepare_data(), which also applies a looser, all-phase version of cut 1
-    before fitting. Cuts 6 and 7 (photometric classification and spectroscopic
-    redshift) do not apply here.
+    before fitting. Cut 7 (the redshift range of their spectroscopic low-z sample) does not
+    apply here.
 
-    passes_quality_cuts: the selection used for the selected catalog, the Mitra et al. (2026)
-    selection plus the COVERAGE_CUTS. Without a point before about +5 rest-frame days, the
-    fit can place t0 days to weeks too late while reporting a small sigma_t0, which the Mitra
-    cuts do not catch.
+    The light curve coverage cut (passes_phase_cut) is added to them: without a point before
+    about +5 rest-frame days, the fit can place t0 days to weeks too late while reporting a
+    small sigma_t0, which the Mitra cuts do not catch.
     """
     fit_results["reduced_chisq"] = fit_results["chisq"] / fit_results["ndof"]
+    # The probability of a chi2 at least this large; NaN (failing the cut) when ndof < 1.
+    ndof = fit_results["ndof"].to_numpy(dtype=float)
+    fit_results["fit_prob"] = np.where(
+        ndof >= 1, chi2.sf(fit_results["chisq"].to_numpy(dtype=float), np.maximum(ndof, 1)), np.nan
+    )
 
     # Selected Mitra et al. (2026) selections
     fit_results["passes_converged"] = fit_results["success"] & (fit_results["ndof"] > 0)
@@ -354,6 +366,7 @@ def apply_quality_cuts(fit_results):
     fit_results["passes_c"] = fit_results["fit_c"].abs() < 0.3
     fit_results["passes_err_x1"] = fit_results["err_x1"] < 1.0
     fit_results["passes_err_t0"] = fit_results["err_t0"] < 2.0
+    fit_results["passes_fit_prob"] = fit_results["fit_prob"] > MIN_FIT_PROB
     fit_results["passes_redshift"] = (fit_results["redshift"] > 0.01) & (
         fit_results["redshift"] < 1.4
     )
