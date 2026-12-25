@@ -93,7 +93,7 @@ When every chunk is complete, `run` combines them (`simulate` does not). The out
 Options override the config for a single run, for example a quick test:
 
 ```bash
-spartan-lcl-sims run --config configs/dr1_w0wa.yaml --n-sim 600 --chunk-size 200 --output-dir /tmp/test --workers 2 --save-lightcurves
+spartan-lcl-sims run --config configs/dr1_w0wa.yaml --n-sim 600 --chunk-size 200 --output-dir sims/test --workers 2 --save-lightcurves
 ```
 
 `--chunks 0-99` runs only some of the chunks (e.g. to split a run between nodes, one `simulate` per node, then one `combine`).

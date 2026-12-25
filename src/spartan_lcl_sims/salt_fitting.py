@@ -253,7 +253,7 @@ def fit_one(lightcurve, redshift, model_name, alpha, beta):
             guess_t0=False,
             guess_amplitude=False,
             warn=False,
-            modelcov=True,
+            modelcov=False,
         )
     except (RuntimeError, ValueError, sncosmo.fitting.DataQualityError):
         return None
